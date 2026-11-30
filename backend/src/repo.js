@@ -30,6 +30,7 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
 
   const orgOf = (r) => ({ id: r.rowKey, name: r.name, status: r.status || 'active', createdAt: r.createdAt || '', deletedAt: r.deletedAt || '', needsAgency: r.needsAgency === true });
   // Soorten opvang van een bureau (komma-gescheiden in de tabel); oude bureaus zonder veld doen gastouderopvang.
+  const hoursSystemOf = (v) => (v === 'portabase' ? v : '');   // urensysteem van een bureau; leeg = geen (ook voor bestaande rijen)
   const agencyTypes = (v) => { const t = String(v || 'gastouder').split(',').filter((x) => x === 'gastouder' || x === 'bso'); return t.length ? t : ['gastouder']; };
   const memberOf = (r) => ({ orgId: r.partitionKey, email: r.rowKey, role: r.role, createdAt: r.createdAt || '', source: r.source || '' });
 
@@ -177,12 +178,12 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
     // onder een eigen PartitionKey. Een bureau wordt nooit verwijderd, alleen op niet-actief gezet, zodat contracten ernaar kunnen blijven verwijzen.
     async listAgencies() {
       return (await collect((await table('organisations')).listEntities({ queryOptions: { filter: `PartitionKey eq 'agencies'` } })))
-        .map((r) => ({ id: r.rowKey, name: r.name, active: r.active !== false, types: agencyTypes(r.types) }))
+        .map((r) => ({ id: r.rowKey, name: r.name, active: r.active !== false, types: agencyTypes(r.types), hoursSystem: hoursSystemOf(r.hoursSystem), hoursUrl: typeof r.hoursUrl === 'string' ? r.hoursUrl : '' }))
         .sort((a, b) => a.name.localeCompare(b.name, 'nl') || a.id.localeCompare(b.id));
     },
     async saveAgency(a) {
       if (!/^[a-z0-9]{6,20}$/.test(a.id)) throw new Error('Ongeldig bureau.');
-      await (await table('organisations')).upsertEntity({ partitionKey: 'agencies', rowKey: a.id, name: a.name, active: a.active !== false, types: agencyTypes(a.types).join(',') }, 'Replace');
+      await (await table('organisations')).upsertEntity({ partitionKey: 'agencies', rowKey: a.id, name: a.name, active: a.active !== false, types: agencyTypes(a.types).join(','), hoursSystem: hoursSystemOf(a.hoursSystem), hoursUrl: a.hoursUrl || '' }, 'Replace');
     },
     async getMembership(orgId, email) {
       if (!INSTANCE_ID.test(orgId) || !keySafe(email)) return null;
@@ -226,6 +227,9 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
     // Feestdagen: welke soorten als gesloten gelden (null = de standaardlijst) en de datums waarop je ondanks een feestdag open bent.
     getHolidays: () => getSetting('holidays', null),
     setHolidays: (v) => setSetting('holidays', v),
+    // Inloggegevens voor het urensysteem per bureau; het wachtwoord staat versleuteld (zie hours-logins.js).
+    getHoursLogins: () => getSetting('hoursLogins'),
+    setHoursLogins: (list) => setSetting('hoursLogins', list),
     getAgencyIds: () => getSetting('agencyIds'),
     setAgencyIds: (list) => setSetting('agencyIds', list),
     // Aansluitingen bij gastouderbureaus met periodes. Bestaande gegevens (alleen een lijst bureaus) tellen als aansluiting zonder begin en einde.

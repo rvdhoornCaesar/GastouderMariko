@@ -6,6 +6,7 @@ const perm = require('./permissions');
 const { LIMIT, selfOverlap } = require('./agency-links');
 const { careInfo, warningsOf, typesOf } = require('./care-types');
 const v = require('./validation');
+const hoursLogins = require('./hours-logins');
 
 const newId = () => Math.random().toString(36).slice(2, 10).padEnd(8, '0');
 
@@ -145,7 +146,28 @@ async function getSettings({ user, repo, env }) {
   perm.require(user, 'settings:read');
   const opening = (await repo.getOpening()) || v.DEFAULT_OPENING;
   const manage = perm.can(user, 'settings:write');   // wie mag toegang regelen, ziet de gebruikerslijsten en de technische info
-  return { status: 200, jsonBody: { rates: await repo.getRates(), users: manage ? await msMembers(repo, user.instanceId, env) : [], fixedUsers: manage ? fixedUsers(env) : [], me: user.email, opening, ownChildren: await repo.getOwnChildren(), vacations: await repo.getVacations(), sickDays: await repo.getSickDays(), ...(await careSettings(repo, user)), monthStatus: await monthStatusMap(repo), holidays: await holidaySettings(repo), startDate: await repo.getStartDate(), firstEntry: await repo.firstEntryDate(), runtime: manage ? process.version : undefined } };
+  return { status: 200, jsonBody: { rates: await repo.getRates(), users: manage ? await msMembers(repo, user.instanceId, env) : [], fixedUsers: manage ? fixedUsers(env) : [], me: user.email, opening, ownChildren: await repo.getOwnChildren(), vacations: await repo.getVacations(), sickDays: await repo.getSickDays(), ...(await careSettings(repo, user)), monthStatus: await monthStatusMap(repo), hoursLogins: manage ? hoursLogins.publicView(await repo.getHoursLogins()) : [], holidays: await holidaySettings(repo), startDate: await repo.getStartDate(), firstEntry: await repo.firstEntryDate(), runtime: manage ? process.version : undefined } };
+}
+
+// Inloggegevens van de gastouder voor het urensysteem van een bureau (voor het later automatisch invullen van de uren). Alleen bij een bureau
+// waarbij ze is aangesloten en waarvoor platformbeheer een urensysteem heeft ingesteld; verwijderen kan altijd. Het wachtwoord gaat versleuteld
+// de opslag in en komt nooit terug: het antwoord bevat alleen de gebruikersnaam en of er een wachtwoord is.
+async function putHoursLogin({ user, repo, body, env }) {
+  perm.require(user, 'settings:write');
+  const req = v.parseHoursLogin(body);
+  const list = await repo.getHoursLogins(), old = list.find((l) => l.agencyId === req.agencyId);
+  let next = list.filter((l) => l.agencyId !== req.agencyId);
+  if (!req.remove) {
+    const agency = (await repo.listAgencies()).find((a) => a.id === req.agencyId);
+    const linked = (await repo.getAgencyLinks()).some((l) => l.agencyId === req.agencyId);
+    if (!agency || !linked) throw new HttpError(400, 'Kies een gastouderbureau waarbij de gastouder is aangesloten.');
+    if (!agency.hoursSystem) throw new HttpError(400, 'Voor dit gastouderbureau is geen urensysteem ingesteld; inloggegevens zijn hier niet nodig.');
+    const password = req.password ? hoursLogins.seal(req.password, req.agencyId, env) : old && old.password;
+    if (!password) throw new HttpError(400, 'Vul een wachtwoord in.');
+    next = [...next, { agencyId: req.agencyId, username: req.username, password, updatedAt: new Date().toISOString(), updatedBy: user.email }];
+  }
+  if (old || !req.remove) await repo.setHoursLogins(next);
+  return { status: 200, jsonBody: { hoursLogins: hoursLogins.publicView(next) } };
 }
 
 // Nieuwe organisaties moeten eerst een gastouderbureau kiezen (onboarding) voordat er kinderen bij kunnen. Bestaande organisaties zijn daarvan vrijgesteld.
@@ -562,4 +584,4 @@ async function deleteAccount({ user, repo, params }) {
   return { status: 204 };
 }
 
-module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putAgencyLinks, putCareTypes, putAgencyRates };
+module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin };

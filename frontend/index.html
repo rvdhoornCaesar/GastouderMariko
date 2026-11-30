@@ -482,6 +482,12 @@
       </form>
       <div class="err" id="agencyErr"></div>
     </div>
+    <div class="card" id="hoursLoginCard" hidden>
+      <h2>Inloggegevens urensysteem</h2>
+      <p class="hint">Voor gastouderbureaus met een urensysteem (zoals Portabase) kun je hier je gebruikersnaam en wachtwoord van dat systeem opslaan, zodat de uren later automatisch kunnen worden ingevuld. Het wachtwoord wordt versleuteld bewaard en is daarna niet meer te zien, ook niet voor de beheerder; laat het veld leeg om het opgeslagen wachtwoord te houden.</p>
+      <div id="hoursLoginList"></div>
+      <div class="err" id="hoursLoginErr"></div>
+    </div>
     <div class="card" id="careCard" hidden>
       <h2>Soort opvang</h2>
       <p class="hint">Welke soorten opvang doe je? Alleen soorten die minstens één van je gastouderbureaus aanbiedt zijn te kiezen. Per soort stel je een eigen algemeen tarief in (hieronder), en per contract kies je de soort. Een kind heeft per periode één soort: gaat het van gastouder naar bso, dan komt er een tweede contract.</p>
@@ -658,13 +664,15 @@
     </div>
     <div class="card">
       <h2>Gastouderbureaus</h2>
-      <p class="hint">De gedeelde lijst met gastouderbureaus. Gastouders geven bij Instellingen aan bij welke ze zijn aangesloten, en kiezen per contract een bureau. Een bureau verwijderen kan niet (contracten verwijzen ernaar); je kunt het wel op niet-actief zetten, dan is het niet meer te kiezen.</p>
+      <p class="hint">De gedeelde lijst met gastouderbureaus. Gastouders geven bij Instellingen aan bij welke ze zijn aangesloten, en kiezen per contract een bureau. Een bureau verwijderen kan niet (contracten verwijzen ernaar); je kunt het wel op niet-actief zetten, dan is het niet meer te kiezen. Bij <em>Urensysteem</em> geef je aan waarin de uren van de gastouder terecht moeten komen; zonder urensysteem kan de gastouder later geen uren insturen naar dat bureau. Vul bij een urensysteem ook de <em>URL</em> in: het adres van de omgeving van dat bureau (alleen https).</p>
       <div id="agencyList"></div>
       <form class="grid2" id="agencyForm" style="margin-top:10px">
         <div class="wide"><label for="agencyNew">Gastouderbureau toevoegen</label><input type="text" id="agencyNew" maxlength="100" required></div>
         <div class="wide"><span class="sub">Doet dit bureau:</span>
           <label class="chk" style="display:inline-block;margin:0 12px"><input type="checkbox" id="agTypeGo" checked> gastouder</label>
           <label class="chk" style="display:inline-block"><input type="checkbox" id="agTypeBso"> bso</label></div>
+        <div><label for="agHours">Urensysteem</label><select id="agHours"><option value="">(geen)</option><option value="portabase">Portabase (KidsKonnect)</option></select></div>
+        <div id="agHoursUrlBox" hidden><label for="agHoursUrl">URL van het urensysteem</label><input type="url" id="agHoursUrl" maxlength="300" placeholder="https://bureau.portabase.nl"></div>
         <div class="wide"><button class="btn secondary">Toevoegen</button></div>
       </form>
       <div class="err" id="agencyAdminErr"></div>
@@ -2425,7 +2433,7 @@
     renderOwnChildren();
     renderVacations();
     renderHolidays();
-    renderAgencies();
+    renderAgencies(); renderHoursLogins();
     renderAccounts();
     $('runtimeInfo').textContent = state.settings.runtime ? `Technische info: de API draait op Node ${state.settings.runtime.replace(/^v/, '')}.` : '';
     const { rates, users, fixedUsers, me } = state.settings;
@@ -2445,6 +2453,9 @@
 
   // Slaat een instelling op; fouten komen onder het formulier te staan.
   // --- Gastouderbureaus: kiezen bij Instellingen (aangesloten bij) en de lijst beheren bij Admin ---
+  // Urensysteem van een bureau: waar de uren van de gastouder terecht moeten komen. Leeg = geen, dan kan uren insturen niet.
+  const HOURS_SYSTEMS = { portabase: 'Portabase (KidsKonnect)' };
+  const hoursSystemOptions = (cur) => `<option value="">(geen)</option>` + Object.entries(HOURS_SYSTEMS).map(([k, l]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(l)}</option>`).join('');
   const agencyName = (id) => { const a = (state.settings.agencies || []).find((x) => x.id === id); return a ? a.name + (a.active ? '' : ' (niet actief)') : ''; };
   const agencyLinks = () => state.settings.agencyLinks || (state.settings.agencyIds || []).map((agencyId) => ({ agencyId, from: null, to: null }));
   const linkSpan = (l) => `${l.from ? `vanaf ${nlDate(l.from)}` : 'sinds het begin'} ${l.to ? `t/m ${nlDate(l.to)}` : '(doorlopend)'}`;
@@ -2466,10 +2477,41 @@
     $('agencyLinkSel').innerHTML = free.length ? free.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('') : '<option value="">(geen bureaus in de lijst)</option>';
     if (!can('orgs:manage')) return;
     $('agencyList').innerHTML = all.length ? all.map((a) => `<div class="entry" style="flex-wrap:wrap"><div><div class="who">${esc(a.name)}${a.active ? '' : ' <span class="tag">niet actief</span>'}</div>
-      <div class="meta">Doet: ${['gastouder', 'bso'].map((t) => `<label class="chk" style="display:inline-block;margin-right:10px"><input type="checkbox" data-agtype="${esc(a.id)}|${t}" ${(a.types || ['gastouder']).includes(t) ? 'checked' : ''}> ${t}</label>`).join('')}</div></div>
+      <div class="meta">Doet: ${['gastouder', 'bso'].map((t) => `<label class="chk" style="display:inline-block;margin-right:10px"><input type="checkbox" data-agtype="${esc(a.id)}|${t}" ${(a.types || ['gastouder']).includes(t) ? 'checked' : ''}> ${t}</label>`).join('')}</div>
+      <div class="meta">Urensysteem: <select data-aghours="${esc(a.id)}" aria-label="Urensysteem van ${esc(a.name)}" style="width:auto;display:inline-block;padding:2px 6px;margin:2px 0">${hoursSystemOptions(a.hoursSystem)}</select>${a.hoursSystem ? '' : ' <span class="sub">uren insturen niet mogelijk</span>'}</div>
+      ${a.hoursSystem ? `<div class="meta">URL: <input type="url" data-agurl="${esc(a.id)}" value="${esc(a.hoursUrl || '')}" placeholder="https://bureau.portabase.nl" maxlength="300" aria-label="URL van het urensysteem van ${esc(a.name)}" style="width:auto;min-width:260px;display:inline-block;padding:2px 6px;margin:2px 0">${a.hoursUrl ? '' : ' <span class="sub">nog geen URL</span>'}</div>` : ''}</div>
       <div style="display:flex;gap:6px"><button class="btn secondary small" data-agrename="${esc(a.id)}">Naam wijzigen</button>
       <button class="btn secondary small" data-agtoggle="${esc(a.id)}">${a.active ? 'Niet actief maken' : 'Weer actief maken'}</button></div></div>`).join('') : '<div class="empty">Nog geen gastouderbureaus.</div>';
   }
+  // Inloggegevens voor het urensysteem: alleen bij aangesloten bureaus waarvoor platformbeheer een urensysteem heeft ingesteld.
+  // Het wachtwoord komt nooit terug van de server; we tonen alleen of er een is opgeslagen.
+  function renderHoursLogins() {
+    const all = state.settings.agencies || [], logins = state.settings.hoursLogins || [];
+    const linked = [...new Set((state.settings.agencyLinks || []).map((l) => l.agencyId))];
+    const ids = [...new Set([...linked.filter((id) => (all.find((a) => a.id === id) || {}).hoursSystem), ...logins.map((l) => l.agencyId)])];
+    $('hoursLoginCard').hidden = !ids.length;
+    $('hoursLoginList').innerHTML = ids.map((id) => {
+      const a = all.find((x) => x.id === id) || {}, l = logins.find((x) => x.agencyId === id), sys = HOURS_SYSTEMS[a.hoursSystem];
+      if (!sys) return `<div class="entry" style="flex-wrap:wrap"><div style="flex:1 1 200px"><div class="who">${esc(a.name || 'Onbekend bureau')}</div><div class="meta">Geen urensysteem meer ingesteld; de opgeslagen inloggegevens (${esc(l.username)}) worden niet gebruikt.</div></div>
+        <div><button class="btn secondary small" type="button" data-hlrm="${esc(id)}">Verwijderen</button></div></div>`;
+      return `<form class="grid2" data-hl="${esc(id)}" style="margin:10px 0;padding-bottom:10px;border-bottom:1px solid var(--line, #ddd)">
+        <div class="wide"><strong>${esc(a.name)}</strong> <span class="sub">· ${esc(sys)}${a.hoursUrl ? ` · <a href="${esc(a.hoursUrl)}" target="_blank" rel="noopener noreferrer">${esc(a.hoursUrl)}</a>` : ''}</span>${l ? ` <span class="sub">· opgeslagen${l.updatedAt ? ' op ' + nlDate(l.updatedAt.slice(0, 10)) : ''}</span>` : ''}</div>
+        <div><label for="hlUser-${esc(id)}">Gebruikersnaam</label><input type="text" id="hlUser-${esc(id)}" name="username" maxlength="200" autocomplete="off" value="${esc(l ? l.username : '')}" required></div>
+        <div><label for="hlPass-${esc(id)}">Wachtwoord</label><input type="password" id="hlPass-${esc(id)}" name="password" maxlength="200" autocomplete="new-password" placeholder="${l && l.hasPassword ? '•••••••• (opgeslagen)' : ''}" ${l && l.hasPassword ? '' : 'required'}></div>
+        <div class="wide" style="display:flex;gap:6px"><button class="btn secondary small">Opslaan</button>${l ? `<button class="btn secondary small" type="button" data-hlrm="${esc(id)}">Verwijderen</button>` : ''}</div>
+      </form>`;
+    }).join('');
+  }
+  const saveHoursLogin = (body) => saveSetting($('hoursLoginErr'), 'hours-login', body, (r) => { state.settings.hoursLogins = r.hoursLogins; });
+  $('hoursLoginList').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const f = ev.target, password = f.elements.password.value;
+    saveHoursLogin({ agencyId: f.dataset.hl, username: f.elements.username.value, ...(password ? { password } : {}) });
+  });
+  $('hoursLoginList').addEventListener('click', (ev) => {
+    const id = ev.target.dataset.hlrm;
+    if (id && confirm('De inloggegevens voor dit urensysteem verwijderen?')) saveHoursLogin({ agencyId: id, remove: true });
+  });
   const saveLinks = (links) => saveSetting($('agencyErr'), 'agencies', { links }, (r) => { Object.assign(state.settings, r); });
   // Soort opvang (gastouder/bso): alleen te kiezen als meer dan één soort beschikbaar is (door de bureaus waarbij je bent aangesloten).
   function renderCare() {
@@ -2533,9 +2575,22 @@
     ev.preventDefault(); $('agencyAdminErr').textContent = '';
     const types = [$('agTypeGo').checked && 'gastouder', $('agTypeBso').checked && 'bso'].filter(Boolean);
     if (!types.length) { $('agencyAdminErr').textContent = 'Kies minstens één: gastouder of bso.'; return; }
-    try { await api('POST', 'agencies', { name: $('agencyNew').value, types }); ev.target.reset(); $('agTypeGo').checked = true; await reloadSettings(); } catch (e) { if (!e.noAccess) $('agencyAdminErr').textContent = e.message; }
+    try { await api('POST', 'agencies', { name: $('agencyNew').value, types, hoursSystem: $('agHours').value, hoursUrl: $('agHours').value ? $('agHoursUrl').value.trim() : '' }); $('agHoursUrlBox').hidden = true; ev.target.reset(); $('agTypeGo').checked = true; await reloadSettings(); } catch (e) { if (!e.noAccess) $('agencyAdminErr').textContent = e.message; }
   });
-  $('agencyList').addEventListener('change', async (ev) => {   // soorten opvang van een bureau
+  $('agHours').addEventListener('change', () => { $('agHoursUrlBox').hidden = !$('agHours').value; });
+  $('agencyList').addEventListener('change', async (ev) => {   // soorten opvang en urensysteem van een bureau
+    const uid = ev.target.dataset.agurl;
+    if (uid) {
+      $('agencyAdminErr').textContent = '';
+      try { await api('PUT', `agencies/${uid}`, { hoursUrl: ev.target.value.trim() }); await reloadSettings(); } catch (e) { if (!e.noAccess) $('agencyAdminErr').textContent = e.message; }
+      return;
+    }
+    const hid = ev.target.dataset.aghours;
+    if (hid) {
+      $('agencyAdminErr').textContent = '';
+      try { await api('PUT', `agencies/${hid}`, { hoursSystem: ev.target.value }); await reloadSettings(); } catch (e) { if (!e.noAccess) $('agencyAdminErr').textContent = e.message; renderAgencies(); }
+      return;
+    }
     const key = ev.target.dataset.agtype;
     if (!key) return;
     const id = key.split('|')[0];

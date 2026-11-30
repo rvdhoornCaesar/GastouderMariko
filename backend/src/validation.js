@@ -256,6 +256,38 @@ function parseAgencyName(v) {
   return n;
 }
 
+// Urensysteem van een gastouderbureau: waar de uren van de gastouder terecht moeten komen. Leeg = geen (uren insturen kan dan niet).
+const HOURS_SYSTEMS = { portabase: 'Portabase (KidsKonnect)' };
+function parseHoursSystem(v) {
+  if (v === null || v === '') return '';
+  if (typeof v !== 'string' || !Object.hasOwn(HOURS_SYSTEMS, v)) throw bad('Ongeldig urensysteem.');
+  return v;
+}
+
+// Adres (URL) van het urensysteem van een bureau, bijvoorbeeld de Portabase-omgeving van dat bureau. Leeg = geen. Alleen https, zonder
+// inloggegevens in de URL, maximaal 300 tekens.
+function parseHoursUrl(v) {
+  if (v === null || v === '') return '';
+  if (typeof v !== 'string' || v.trim().length > 300) throw bad('Ongeldige URL van het urensysteem (maximaal 300 tekens).');
+  let u;
+  try { u = new URL(v.trim()); } catch { throw bad('Vul een geldige URL in, bijvoorbeeld https://bureau.portabase.nl.'); }
+  if (u.protocol !== 'https:' || !u.hostname.includes('.') || u.username || u.password) throw bad('De URL van het urensysteem moet met https:// beginnen en mag geen gebruikersnaam of wachtwoord bevatten.');
+  return u.href;
+}
+
+// Inloggegevens voor het urensysteem van een bureau: { agencyId, username, password? } of { agencyId, remove: true }.
+// Zonder wachtwoord (of leeg) blijft een opgeslagen wachtwoord staan. Het wachtwoord wordt niet ingekort of aangepast.
+function parseHoursLogin(b) {
+  if (!b || typeof b.agencyId !== 'string' || !ID.test(b.agencyId)) throw bad('Ongeldig gastouderbureau.');
+  if (b.remove === true) return { agencyId: b.agencyId, remove: true };
+  const username = String(b.username ?? '').trim();
+  if (!username || username.length > 200 || /[\u0000-\u001f\u007f-\u009f]/.test(username)) throw bad('Vul een gebruikersnaam in (maximaal 200 tekens).');
+  if (b.password !== undefined && b.password !== null && typeof b.password !== 'string') throw bad('Ongeldig wachtwoord.');
+  const password = b.password || null;
+  if (password && (password.length > 200 || /[\u0000-\u001f\u007f]/.test(password))) throw bad('Het wachtwoord is te lang of bevat ongeldige tekens.');
+  return { agencyId: b.agencyId, username, password, remove: false };
+}
+
 // Soorten opvang: gastouder en bso. Een bureau en een gastouder doen er één of beide van.
 const CARE_TYPES = ['gastouder', 'bso'];
 function parseTypes(list, what = 'soorten opvang') {
@@ -315,4 +347,4 @@ function parseRole(v) {
   return r;
 }
 
-module.exports = { parseSickDay, parseOrgName, parseAgencyName, parseMonthStatus, MONTH_STATUSES, parseHolidaySettings, HOLIDAY_KEYS, HOLIDAYS_DEFAULT, parseAgencyIds, parseAgencyLinks, parseTypes, parseAgencyRates, CARE_TYPES, parseRole, parseAccountEmail, parseOwnChildren, parseVacations, parseStartDate, DEFAULT_OPENING, parseOpening, parseRates, parseUsers, parseChild, parseEntry, parseMonth, parseId, parseEntryId };
+module.exports = { parseHoursUrl, parseHoursLogin, parseHoursSystem, HOURS_SYSTEMS, parseSickDay, parseOrgName, parseAgencyName, parseMonthStatus, MONTH_STATUSES, parseHolidaySettings, HOLIDAY_KEYS, HOLIDAYS_DEFAULT, parseAgencyIds, parseAgencyLinks, parseTypes, parseAgencyRates, CARE_TYPES, parseRole, parseAccountEmail, parseOwnChildren, parseVacations, parseStartDate, DEFAULT_OPENING, parseOpening, parseRates, parseUsers, parseChild, parseEntry, parseMonth, parseId, parseEntryId };
