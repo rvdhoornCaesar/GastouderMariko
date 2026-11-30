@@ -1,0 +1,33 @@
+# Afspraken voor (AI-)assistenten in dit project
+
+Gastouder Uren is een web-app waarin een gastouder haar uren registreert; de eigenaar van de repo (haar man) bouwt hem stap voor stap uit met veel kleine verzoeken. Lees eerst `README.md`: daar staan de functies, het datamodel, de API, de infra en de back-upprocedure.
+
+## Afspraken
+- **Taal:** praat met de gebruiker in het Nederlands. Teksten in de app en commentaar in de code zijn Nederlands; identifiers zijn deels Nederlands.
+- **Geen dataverlies:** bij elke wijziging aan het datamodel of een migratie mag er geen data verloren gaan. Migraties zijn herhaalbaar en schrijven alleen bij; maak vooraf een back-up (workflow *Back-up en herstel (tabellen)*) als een wijziging bestaande gegevens raakt.
+- **Geen plaintext wachtwoorden:** nergens opslaan, loggen of teruggeven.
+- **Productie:** deploys naar production worden alleen door de gebruiker goedgekeurd. Voer nooit zelf iets uit op production en zet nooit goedkeuring uit.
+- **Geheimen en persoonsgegevens:** zet geen secrets, e-mailadressen of kindgegevens in code, commits, PR's of logs.
+- **Doorgaan:** ga na een afgeronde stap door met de volgende; stop alleen als de gebruiker iets moet doen (merge, goedkeuring, instellingen in Azure of GitHub).
+
+## Werkwijze per verzoek
+1. Implementeer de wijziging; houd hem klein en in de stijl van de bestaande code.
+2. Test: `cd backend && node --test` (draait tegen een lokale Azurite) en voor schermen een e2e-controle met Playwright tegen een lokale dev-server met Azurite.
+3. Werk `README.md` bij (functie, API-tabel, instellingen).
+4. Commit op een eigen branch, push en maak een PR tegen `main`; volg CI tot het groen is.
+5. Meld in het Nederlands wat er is gedaan en wat de gebruiker nog moet doen (merge, goedkeuring van de productie-deploy, eventueel eerst een back-up).
+
+## Architectuur in het kort
+- `frontend/index.html`: één bestand, vanilla JS. `vacationOf(date)` is de centrale plek voor "dag zonder opvang" (vakantie, ziekte, feestdag).
+- `backend/src`: Azure Functions v4. Routes staan dubbel (`/api/*` met sessiecookie en `/api/ms/*` voor Microsoft-login), gedefinieerd in `functions/api.js`; rechten in `permissions.js`.
+- Opslag: Azure Table Storage. De gegevens van een administratie (organisatie) staan onder haar eigen PartitionKey in `children`, `entries` en `settings`; ga altijd via `repo.forInstance(id)`.
+- Back-ups: `backend/scripts/backup*.js`, workflow `.github/workflows/backup.yml` (nachtelijk, herstel per administratie).
+
+## Openstaand (stand 30 november 2026)
+- **Nachtelijke back-up faalt bij `azure/login`** (`ValueError: Unable to g…` van de Azure CLI), waarschijnlijk door een ongeldige `AZURE_TENANT_ID` in de GitHub-environment `production-backup`. Controleer de drie secrets en de federated credential (`environment:production-backup`). Er is nog geen handmatige test voor die environment.
+- **Overlappende Bibaloe-aansluiting** in de productiegegevens: de gebruiker moet die zelf corrigeren bij Instellingen.
+- **Regel maximaal 2 gastouderbureaus:** de ingangsdatum (vermoedelijk 1 juli 2026) is niet geverifieerd in het Staatsblad.
+- **Collega-gastouder onboarden** via Admin → Organisaties.
+- **Portabase / KidsKonnect-koppeling:** er is geen API gevonden; een partnerformulier is door de gebruiker ingestuurd.
+- **Herstel in de tijd:** nachtelijke back-ups en herstel per administratie zijn klaar (nauwkeurig tot de dag). Een wijzigingslog voor herstel op de minuut is nog niet gebouwd.
+- **Ideeën, niet gevraagd:** afdruk of controle tegen Portabase, kind afwezig melden, jaaroverzicht voor de belasting, privacy-export per kind.
