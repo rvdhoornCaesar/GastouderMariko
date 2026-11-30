@@ -264,6 +264,17 @@ function parseHoursSystem(v) {
   return v;
 }
 
+// Adres (URL) van het urensysteem van een bureau, bijvoorbeeld de Portabase-omgeving van dat bureau. Leeg = geen. Alleen https, zonder
+// inloggegevens in de URL, maximaal 300 tekens.
+function parseHoursUrl(v) {
+  if (v === null || v === '') return '';
+  if (typeof v !== 'string' || v.trim().length > 300) throw bad('Ongeldige URL van het urensysteem (maximaal 300 tekens).');
+  let u;
+  try { u = new URL(v.trim()); } catch { throw bad('Vul een geldige URL in, bijvoorbeeld https://bureau.portabase.nl.'); }
+  if (u.protocol !== 'https:' || !u.hostname.includes('.') || u.username || u.password) throw bad('De URL van het urensysteem moet met https:// beginnen en mag geen gebruikersnaam of wachtwoord bevatten.');
+  return u.href;
+}
+
 // Inloggegevens voor het urensysteem van een bureau: { agencyId, username, password? } of { agencyId, remove: true }.
 // Zonder wachtwoord (of leeg) blijft een opgeslagen wachtwoord staan. Het wachtwoord wordt niet ingekort of aangepast.
 function parseHoursLogin(b) {
@@ -336,4 +347,4 @@ function parseRole(v) {
   return r;
 }
 
-module.exports = { parseHoursLogin, parseHoursSystem, HOURS_SYSTEMS, parseSickDay, parseOrgName, parseAgencyName, parseMonthStatus, MONTH_STATUSES, parseHolidaySettings, HOLIDAY_KEYS, HOLIDAYS_DEFAULT, parseAgencyIds, parseAgencyLinks, parseTypes, parseAgencyRates, CARE_TYPES, parseRole, parseAccountEmail, parseOwnChildren, parseVacations, parseStartDate, DEFAULT_OPENING, parseOpening, parseRates, parseUsers, parseChild, parseEntry, parseMonth, parseId, parseEntryId };
+module.exports = { parseHoursUrl, parseHoursLogin, parseHoursSystem, HOURS_SYSTEMS, parseSickDay, parseOrgName, parseAgencyName, parseMonthStatus, MONTH_STATUSES, parseHolidaySettings, HOLIDAY_KEYS, HOLIDAYS_DEFAULT, parseAgencyIds, parseAgencyLinks, parseTypes, parseAgencyRates, CARE_TYPES, parseRole, parseAccountEmail, parseOwnChildren, parseVacations, parseStartDate, DEFAULT_OPENING, parseOpening, parseRates, parseUsers, parseChild, parseEntry, parseMonth, parseId, parseEntryId };

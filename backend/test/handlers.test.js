@@ -680,6 +680,14 @@ test('gastouderbureaus: platformbeheer maakt de lijst, de gastouder kiest, het c
   assert.equal((await call(h.getSettings)).jsonBody.agencies.find((x) => x.id === a.id).hoursSystem, 'portabase');
   assert.equal((await call(admin.updateAgency, { params: { id: a.id }, body: { hoursSystem: null } })).jsonBody.hoursSystem, '');
   assert.equal((await call(admin.createAgency, { body: { name: 'Bureau Ster', hoursSystem: 'portabase' } })).jsonBody.hoursSystem, 'portabase');
+  // URL van het urensysteem: alleen https, zonder inloggegevens; leeg wist hem
+  assert.equal(renamed.hoursUrl, '');
+  assert.equal((await call(admin.updateAgency, { params: { id: a.id }, body: { hoursUrl: ' https://zon.portabase.nl ' } })).jsonBody.hoursUrl, 'https://zon.portabase.nl/');
+  for (const bad of ['http://zon.portabase.nl', 'javascript:alert(1)', 'https://user:pw@zon.portabase.nl', 'zon.portabase.nl', 'https://localhost', 42, 'https://x.nl/' + 'a'.repeat(300)])
+    await assert.rejects(call(admin.updateAgency, { params: { id: a.id }, body: { hoursUrl: bad } }), (e) => e.status === 400);
+  assert.equal((await call(h.getSettings)).jsonBody.agencies.find((x) => x.id === a.id).hoursUrl, 'https://zon.portabase.nl/');
+  assert.equal((await call(admin.updateAgency, { params: { id: a.id }, body: { hoursUrl: '' } })).jsonBody.hoursUrl, '');
+  assert.equal((await call(admin.createAgency, { body: { name: 'Bureau Komeet', hoursSystem: 'portabase', hoursUrl: 'https://komeet.portabase.nl/login' } })).jsonBody.hoursUrl, 'https://komeet.portabase.nl/login');
 });
 
 test('import van de Excel-planning: alleen platformbeheer, voorbeeld zonder opslaan, daarna toevoegen en niet dubbel', async () => {

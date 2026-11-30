@@ -178,12 +178,12 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
     // onder een eigen PartitionKey. Een bureau wordt nooit verwijderd, alleen op niet-actief gezet, zodat contracten ernaar kunnen blijven verwijzen.
     async listAgencies() {
       return (await collect((await table('organisations')).listEntities({ queryOptions: { filter: `PartitionKey eq 'agencies'` } })))
-        .map((r) => ({ id: r.rowKey, name: r.name, active: r.active !== false, types: agencyTypes(r.types), hoursSystem: hoursSystemOf(r.hoursSystem) }))
+        .map((r) => ({ id: r.rowKey, name: r.name, active: r.active !== false, types: agencyTypes(r.types), hoursSystem: hoursSystemOf(r.hoursSystem), hoursUrl: typeof r.hoursUrl === 'string' ? r.hoursUrl : '' }))
         .sort((a, b) => a.name.localeCompare(b.name, 'nl') || a.id.localeCompare(b.id));
     },
     async saveAgency(a) {
       if (!/^[a-z0-9]{6,20}$/.test(a.id)) throw new Error('Ongeldig bureau.');
-      await (await table('organisations')).upsertEntity({ partitionKey: 'agencies', rowKey: a.id, name: a.name, active: a.active !== false, types: agencyTypes(a.types).join(','), hoursSystem: hoursSystemOf(a.hoursSystem) }, 'Replace');
+      await (await table('organisations')).upsertEntity({ partitionKey: 'agencies', rowKey: a.id, name: a.name, active: a.active !== false, types: agencyTypes(a.types).join(','), hoursSystem: hoursSystemOf(a.hoursSystem), hoursUrl: a.hoursUrl || '' }, 'Replace');
     },
     async getMembership(orgId, email) {
       if (!INSTANCE_ID.test(orgId) || !keySafe(email)) return null;
