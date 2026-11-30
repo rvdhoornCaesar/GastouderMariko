@@ -484,7 +484,7 @@
     </div>
     <div class="card" id="hoursLoginCard" hidden>
       <h2>Inloggegevens urensysteem</h2>
-      <p class="hint">Voor gastouderbureaus met een urensysteem (zoals Portabase) kun je hier je gebruikersnaam en wachtwoord van dat systeem opslaan, zodat de uren later automatisch kunnen worden ingevuld. Het wachtwoord wordt versleuteld bewaard en is daarna niet meer te zien, ook niet voor de beheerder; laat het veld leeg om het opgeslagen wachtwoord te houden.</p>
+      <p class="hint">Voor gastouderbureaus met een urensysteem (zoals Portabase) kun je hier je gebruikersnaam en wachtwoord van dat systeem opslaan, zodat de uren later automatisch kunnen worden ingevuld. Het wachtwoord wordt versleuteld bewaard en is daarna niet meer te zien, ook niet voor de beheerder; laat het veld leeg om het opgeslagen wachtwoord te houden. Met <em>Verbinding testen</em> logt de app met deze gegevens in bij het urensysteem en meldt alleen of dat lukt (hoogstens één keer per halve minuut, zodat je account bij het bureau niet wordt geblokkeerd).</p>
       <div id="hoursLoginList"></div>
       <div class="err" id="hoursLoginErr"></div>
     </div>
@@ -2498,7 +2498,9 @@
         <div class="wide"><strong>${esc(a.name)}</strong> <span class="sub">· ${esc(sys)}${a.hoursUrl ? ` · <a href="${esc(a.hoursUrl)}" target="_blank" rel="noopener noreferrer">${esc(a.hoursUrl)}</a>` : ''}</span>${l ? ` <span class="sub">· opgeslagen${l.updatedAt ? ' op ' + nlDate(l.updatedAt.slice(0, 10)) : ''}</span>` : ''}</div>
         <div><label for="hlUser-${esc(id)}">Gebruikersnaam</label><input type="text" id="hlUser-${esc(id)}" name="username" maxlength="200" autocomplete="off" value="${esc(l ? l.username : '')}" required></div>
         <div><label for="hlPass-${esc(id)}">Wachtwoord</label><input type="password" id="hlPass-${esc(id)}" name="password" maxlength="200" autocomplete="new-password" placeholder="${l && l.hasPassword ? '•••••••• (opgeslagen)' : ''}" ${l && l.hasPassword ? '' : 'required'}></div>
-        <div class="wide" style="display:flex;gap:6px"><button class="btn secondary small">Opslaan</button>${l ? `<button class="btn secondary small" type="button" data-hlrm="${esc(id)}">Verwijderen</button>` : ''}</div>
+        <div class="wide" style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn secondary small">Opslaan</button>${l ? `<button class="btn secondary small" type="button" data-hltest="${esc(id)}" ${a.hoursUrl ? '' : 'disabled title="Er is nog geen URL van het urensysteem ingesteld (Admin)"'}>Verbinding testen</button><button class="btn secondary small" type="button" data-hlrm="${esc(id)}">Verwijderen</button>` : ''}</div>
+        ${l && l.lastTest ? `<div class="wide ${l.lastTest.ok ? 'ok' : 'err'}" data-hlresult="${esc(id)}">${l.lastTest.ok ? '✓' : '✕'} ${esc(l.lastTest.message)} <span class="sub">(getest op ${nlDate(l.lastTest.at.slice(0, 10))} om ${new Date(l.lastTest.at).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })})</span></div>` : ''}
+        ${l && !a.hoursUrl ? '<div class="wide hint">Testen kan zodra de platformbeheerder de URL van het urensysteem heeft ingevuld.</div>' : ''}
       </form>`;
     }).join('');
   }
@@ -2508,7 +2510,15 @@
     const f = ev.target, password = f.elements.password.value;
     saveHoursLogin({ agencyId: f.dataset.hl, username: f.elements.username.value, ...(password ? { password } : {}) });
   });
-  $('hoursLoginList').addEventListener('click', (ev) => {
+  $('hoursLoginList').addEventListener('click', async (ev) => {
+    const tid = ev.target.dataset.hltest;
+    if (tid) {   // de server logt in bij het urensysteem en meldt alleen of dat lukt
+      const btn = ev.target; btn.disabled = true; btn.textContent = 'Bezig met testen…'; $('hoursLoginErr').textContent = '';
+      try { const r = await api('POST', 'settings/hours-login/test', { agencyId: tid }); state.settings.hoursLogins = r.hoursLogins; }
+      catch (e) { if (!e.noAccess) $('hoursLoginErr').textContent = e.message; }
+      renderHoursLogins();
+      return;
+    }
     const id = ev.target.dataset.hlrm;
     if (id && confirm('De inloggegevens voor dit urensysteem verwijderen?')) saveHoursLogin({ agencyId: id, remove: true });
   });

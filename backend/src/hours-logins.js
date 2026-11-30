@@ -28,6 +28,6 @@ function unseal(stored, agencyId, env) {
 }
 
 // Wat de pagina en de export te zien krijgen: nooit het (versleutelde) wachtwoord.
-const publicView = (list) => (list || []).map((l) => ({ agencyId: l.agencyId, username: l.username, hasPassword: !!l.password, updatedAt: l.updatedAt || '', updatedBy: l.updatedBy || '' }));
+const publicView = (list) => (list || []).map((l) => ({ agencyId: l.agencyId, username: l.username, hasPassword: !!l.password, updatedAt: l.updatedAt || '', updatedBy: l.updatedBy || '', lastTest: l.lastTest || null }));
 
 module.exports = { seal, unseal, publicView };

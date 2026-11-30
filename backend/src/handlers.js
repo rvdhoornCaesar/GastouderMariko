@@ -7,6 +7,7 @@ const { LIMIT, selfOverlap } = require('./agency-links');
 const { careInfo, warningsOf, typesOf } = require('./care-types');
 const v = require('./validation');
 const hoursLogins = require('./hours-logins');
+const portabase = require('./portabase');
 
 const newId = () => Math.random().toString(36).slice(2, 10).padEnd(8, '0');
 
@@ -168,6 +169,38 @@ async function putHoursLogin({ user, repo, body, env }) {
   }
   if (old || !req.remove) await repo.setHoursLogins(next);
   return { status: 200, jsonBody: { hoursLogins: hoursLogins.publicView(next) } };
+}
+
+// Verbinding testen: de server logt met de opgeslagen gegevens in bij het urensysteem van het bureau en meldt alleen of dat lukt. De uitkomst
+// wordt bij de inloggegevens bewaard (lastTest). Hoogstens één test per 30 seconden per bureau, zodat het account bij het bureau niet
+// geblokkeerd raakt door te veel mislukte pogingen.
+const HOURS_TEST_INTERVAL_MS = 30 * 1000;
+async function testHoursLogin({ user, repo, body, env, now = new Date(), fetchImpl }) {
+  perm.require(user, 'settings:write');
+  const agencyId = body && typeof body.agencyId === 'string' ? body.agencyId : '';
+  const login = (await repo.getHoursLogins()).find((l) => l.agencyId === agencyId);
+  if (!login) throw new HttpError(404, 'Er zijn nog geen inloggegevens opgeslagen voor dit gastouderbureau.');
+  const agency = (await repo.listAgencies()).find((a) => a.id === agencyId);
+  if (!agency || agency.hoursSystem !== 'portabase') throw new HttpError(400, 'Voor dit gastouderbureau is geen urensysteem ingesteld dat de app kan testen.');
+  if (!agency.hoursUrl) throw new HttpError(400, 'Voor dit gastouderbureau is nog geen URL van het urensysteem ingesteld (Admin → Gastouderbureaus).');
+  if (login.lastTest && now - new Date(login.lastTest.at) < HOURS_TEST_INTERVAL_MS) throw new HttpError(429, 'Wacht een halve minuut voordat je opnieuw test.');
+  let result;
+  let password;
+  try { password = hoursLogins.unseal(login.password, agencyId, env); } catch { password = null; }
+  if (password === null) result = { ok: false, message: 'Het opgeslagen wachtwoord kan niet worden gelezen. Vul het wachtwoord opnieuw in.' };
+  else {
+    try {
+      await portabase.login({ baseUrl: agency.hoursUrl, username: login.username, password, ...(fetchImpl ? { fetchImpl } : {}) });
+      result = { ok: true, message: 'Inloggen bij het urensysteem is gelukt.' };
+    } catch (e) {
+      if (!(e instanceof portabase.PortabaseError)) throw e;
+      result = { ok: false, message: e.code === 'credentials' ? `Inloggen mislukt: ${e.message}` : e.message };
+    }
+  }
+  const lastTest = { at: now.toISOString(), ok: result.ok, message: result.message };
+  const list = (await repo.getHoursLogins()).map((l) => (l.agencyId === agencyId ? { ...l, lastTest } : l));
+  await repo.setHoursLogins(list);
+  return { status: 200, jsonBody: { ...result, hoursLogins: hoursLogins.publicView(list) } };
 }
 
 // Nieuwe organisaties moeten eerst een gastouderbureau kiezen (onboarding) voordat er kinderen bij kunnen. Bestaande organisaties zijn daarvan vrijgesteld.
@@ -584,4 +617,4 @@ async function deleteAccount({ user, repo, params }) {
   return { status: 204 };
 }
 
-module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin };
+module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin, testHoursLogin };

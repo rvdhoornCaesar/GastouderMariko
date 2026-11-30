@@ -1044,3 +1044,54 @@ test('inloggegevens urensysteem: alleen bij een aangesloten bureau met urensyste
   assert.deepEqual((await put({ agencyId: met, remove: true })).jsonBody.hoursLogins, []);
   await repo.setAgencyLinks(linksBefore);
 });
+
+test('verbinding testen met het urensysteem: inloggen bij een nagebootste Portabase, wachtwoord alleen in het POST-verzoek', async () => {
+  const admin = require('../src/admin-handlers');
+  const kenv = { ...env, TOTP_KEY: 'testsleutel-testsleutel-testsleutel-1234' };
+  const linksBefore = await repo.getAgencyLinks();
+  const id = (await call(admin.createAgency, { body: { name: 'Bureau Portabase Test', hoursSystem: 'portabase' } })).jsonBody.id;
+  await repo.setAgencyLinks([...linksBefore, { agencyId: id, from: null, to: null }]);
+  const seen = [];
+  // nagebootste Portabase: alleen gebruiker 'mariko' met wachtwoord 'goed' komt binnen
+  const fake = async (url, init = {}) => {
+    seen.push({ url, method: init.method || 'GET', body: init.body || '', cookie: init.headers.cookie });
+    const html = (extra = '') => `<form action="x" method="post" name="login"><input type="hidden" name="_token" value="tok123" autocomplete="off">${extra}<input name="password" type="password"></form>`;
+    const resp = (status, body, headers = {}) => new Response(body, { status, headers: new Headers({ 'set-cookie': '__Host-portabase_session=s1; path=/', ...headers }) });
+    const u = new URL(url);
+    if (u.pathname === '/login' && (init.method || 'GET') === 'GET') return resp(200, html(seen.some((x) => x.method === 'POST' && !x.ok) ? '<div class="alert alert-danger">Ongeldige gebruikersnaam of wachtwoord.</div>' : ''));
+    if (u.pathname === '/login') {
+      const f = new URLSearchParams(init.body), ok = f.get('_token') === 'tok123' && f.get('username') === 'mariko' && f.get('password') === 'goed';
+      seen[seen.length - 1].ok = ok;
+      return resp(302, '', { location: ok ? `${u.origin}/dashboard` : `${u.origin}/login` });
+    }
+    if (u.pathname === '/dashboard') return resp(200, '<h1>Welkom</h1>');
+    return resp(404, '');
+  };
+  const t = (now, extra = {}) => h.testHoursLogin({ user: fixedUser, repo, env: kenv, body: { agencyId: id }, now, fetchImpl: fake, ...extra });
+  await assert.rejects(t(new Date('2026-12-01T10:00:00Z')), (e) => e.status === 404);   // nog geen gegevens
+  await h.putHoursLogin({ user: fixedUser, repo, env: kenv, body: { agencyId: id, username: 'mariko', password: 'fout' } });
+  await assert.rejects(t(new Date('2026-12-01T10:00:00Z')), (e) => e.status === 400);   // nog geen URL
+  await call(admin.updateAgency, { params: { id }, body: { hoursUrl: 'https://test.opvanguren.nl' } });
+  await assert.rejects(h.testHoursLogin({ user: { ...fixedUser, role: 'gebruiker', fixed: false }, repo, env: kenv, body: { agencyId: id }, fetchImpl: fake }), (e) => e.status === 403);
+  let r = (await t(new Date('2026-12-01T10:00:00Z'))).jsonBody;
+  assert.equal(r.ok, false);
+  assert.match(r.message, /Ongeldige gebruikersnaam of wachtwoord/);
+  assert.equal(r.hoursLogins.find((l) => l.agencyId === id).lastTest.ok, false);
+  await assert.rejects(t(new Date('2026-12-01T10:00:10Z')), (e) => e.status === 429);   // te snel opnieuw
+  await h.putHoursLogin({ user: fixedUser, repo, env: kenv, body: { agencyId: id, username: 'mariko', password: 'goed' } });   // nieuw wachtwoord: nieuwe test mag meteen
+  seen.length = 0;
+  r = (await t(new Date('2026-12-01T10:00:20Z'))).jsonBody;
+  assert.deepEqual([r.ok, r.message], [true, 'Inloggen bij het urensysteem is gelukt.']);
+  assert.ok(!JSON.stringify(r).includes('goed"') && !JSON.stringify(r).includes(':goed'));
+  // het wachtwoord gaat alleen in het POST-verzoek naar /login, met de sessiecookie
+  assert.deepEqual(seen.map((x) => `${x.method} ${new URL(x.url).pathname}`), ['GET /login', 'POST /login', 'GET /dashboard']);
+  assert.ok(seen[1].body.includes('password=goed') && seen[1].cookie.includes('__Host-portabase_session=s1'));
+  assert.ok(!seen[0].url.includes('goed') && !seen[2].url.includes('goed'));
+  // niet bereikbaar
+  r = (await t(new Date('2026-12-01T10:01:00Z'), { fetchImpl: async () => { throw new Error('ENOTFOUND'); } })).jsonBody;
+  assert.equal(r.ok, false); assert.match(r.message, /niet bereikbaar/);
+  // de uitkomst staat ook in de instellingen
+  assert.equal((await h.getSettings({ user: fixedUser, repo, env: kenv })).jsonBody.hoursLogins.find((l) => l.agencyId === id).lastTest.ok, false);
+  await h.putHoursLogin({ user: fixedUser, repo, env: kenv, body: { agencyId: id, remove: true } });
+  await repo.setAgencyLinks(linksBefore);
+});
