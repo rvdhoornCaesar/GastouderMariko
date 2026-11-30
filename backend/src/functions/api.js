@@ -76,6 +76,7 @@ route('putHolidays', ['PUT'], 'settings/holidays', handlers.putHolidays);
 route('putMonthStatus', ['PUT'], 'month-status', handlers.putMonthStatus);
 route('putAgencyLinks', ['PUT'], 'settings/agencies', handlers.putAgencyLinks);
 route('putCareTypes', ['PUT'], 'settings/care-types', handlers.putCareTypes);
+route('putHoursLogin', ['PUT'], 'settings/hours-login', handlers.putHoursLogin);
 route('putAgencyRates', ['PUT'], 'settings/agency-rates', handlers.putAgencyRates);
 route('importPlanning', ['POST'], 'import/planning', handlers.importPlanning);
 route('createAgency', ['POST'], 'agencies', handlers.createAgency);

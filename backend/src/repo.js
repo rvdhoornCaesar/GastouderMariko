@@ -227,6 +227,9 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
     // Feestdagen: welke soorten als gesloten gelden (null = de standaardlijst) en de datums waarop je ondanks een feestdag open bent.
     getHolidays: () => getSetting('holidays', null),
     setHolidays: (v) => setSetting('holidays', v),
+    // Inloggegevens voor het urensysteem per bureau; het wachtwoord staat versleuteld (zie hours-logins.js).
+    getHoursLogins: () => getSetting('hoursLogins'),
+    setHoursLogins: (list) => setSetting('hoursLogins', list),
     getAgencyIds: () => getSetting('agencyIds'),
     setAgencyIds: (list) => setSetting('agencyIds', list),
     // Aansluitingen bij gastouderbureaus met periodes. Bestaande gegevens (alleen een lijst bureaus) tellen als aansluiting zonder begin en einde.

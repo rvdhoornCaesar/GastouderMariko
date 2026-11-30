@@ -1000,3 +1000,39 @@ test('feestdagen: standaardlijst, eigen keuze en uitzonderingen per datum', asyn
   await assert.rejects(h.putHolidays({ user: gebruiker, repo, env, params: {}, body: { closed: [], openDates: [] } }), (e) => e.status === 403);
   assert.deepEqual((await call(h.putHolidays, { body: { closed: [], openDates: [] } })).jsonBody.holidays, { closed: [], openDates: [] });   // alles open mag ook
 });
+
+test('inloggegevens urensysteem: alleen bij een aangesloten bureau met urensysteem, wachtwoord versleuteld en nooit terug', async () => {
+  const admin = require('../src/admin-handlers');
+  const { unseal } = require('../src/hours-logins');
+  const kenv = { ...env, TOTP_KEY: 'testsleutel-testsleutel-testsleutel-1234' };
+  const put = (body, user = fixedUser) => h.putHoursLogin({ user, repo, env: kenv, params: {}, query: {}, body });
+  const linksBefore = await repo.getAgencyLinks();
+  const met = (await call(admin.createAgency, { body: { name: 'Bureau Uren', hoursSystem: 'portabase' } })).jsonBody.id;
+  const zonder = (await call(admin.createAgency, { body: { name: 'Bureau Zonder Uren' } })).jsonBody.id;
+  await repo.setAgencyLinks([{ agencyId: zonder, from: null, to: null }]);
+  await assert.rejects(put({ agencyId: met, username: 'mariko', password: 'geheim-1' }), (e) => e.status === 400);    // niet aangesloten
+  await assert.rejects(put({ agencyId: zonder, username: 'mariko', password: 'geheim-1' }), (e) => e.status === 400); // geen urensysteem
+  await repo.setAgencyLinks([{ agencyId: zonder, from: null, to: null }, { agencyId: met, from: '2026-01-01', to: null }]);
+  await assert.rejects(put({ agencyId: met, username: 'mariko' }), (e) => e.status === 400);                         // eerste keer: wachtwoord nodig
+  await assert.rejects(put({ agencyId: met, username: '', password: 'x' }), (e) => e.status === 400);
+  await assert.rejects(put({ agencyId: met, username: 'mariko', password: 'geheim-1' }, { ...fixedUser, role: 'gebruiker', fixed: false }), (e) => e.status === 403);
+  let r = (await put({ agencyId: met, username: ' mariko ', password: 'geheim-1' })).jsonBody;
+  assert.deepEqual(r.hoursLogins.map((l) => [l.agencyId, l.username, l.hasPassword]), [[met, 'mariko', true]]);
+  assert.ok(!JSON.stringify(r).includes('geheim-1') && !('password' in r.hoursLogins[0]));
+  // opgeslagen: versleuteld, niet als platte tekst; alleen bij het eigen bureau te ontsleutelen
+  const stored = (await repo.getHoursLogins())[0];
+  assert.ok(!JSON.stringify(stored).includes('geheim-1'));
+  assert.equal(unseal(stored.password, met, kenv), 'geheim-1');
+  assert.throws(() => unseal(stored.password, zonder, kenv));
+  // gebruikersnaam wijzigen zonder wachtwoord laat het wachtwoord staan
+  await put({ agencyId: met, username: 'mariko2' });
+  assert.equal(unseal((await repo.getHoursLogins())[0].password, met, kenv), 'geheim-1');
+  // instellingen en export tonen het wachtwoord niet
+  const s = (await h.getSettings({ user: fixedUser, repo, env: kenv })).jsonBody;
+  assert.deepEqual(s.hoursLogins.map((l) => [l.username, l.hasPassword]), [['mariko2', true]]);
+  const exp = JSON.stringify((await admin.exportData({ user: fixedUser, repo, env: kenv, params: {}, query: {} })).jsonBody);
+  assert.ok(!exp.includes(stored.password.split('$')[3]) && exp.includes('mariko2'));
+  // verwijderen
+  assert.deepEqual((await put({ agencyId: met, remove: true })).jsonBody.hoursLogins, []);
+  await repo.setAgencyLinks(linksBefore);
+});

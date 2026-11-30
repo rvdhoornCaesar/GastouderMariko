@@ -264,6 +264,19 @@ function parseHoursSystem(v) {
   return v;
 }
 
+// Inloggegevens voor het urensysteem van een bureau: { agencyId, username, password? } of { agencyId, remove: true }.
+// Zonder wachtwoord (of leeg) blijft een opgeslagen wachtwoord staan. Het wachtwoord wordt niet ingekort of aangepast.
+function parseHoursLogin(b) {
+  if (!b || typeof b.agencyId !== 'string' || !ID.test(b.agencyId)) throw bad('Ongeldig gastouderbureau.');
+  if (b.remove === true) return { agencyId: b.agencyId, remove: true };
+  const username = String(b.username ?? '').trim();
+  if (!username || username.length > 200 || /[\u0000-\u001f\u007f-\u009f]/.test(username)) throw bad('Vul een gebruikersnaam in (maximaal 200 tekens).');
+  if (b.password !== undefined && b.password !== null && typeof b.password !== 'string') throw bad('Ongeldig wachtwoord.');
+  const password = b.password || null;
+  if (password && (password.length > 200 || /[\u0000-\u001f\u007f]/.test(password))) throw bad('Het wachtwoord is te lang of bevat ongeldige tekens.');
+  return { agencyId: b.agencyId, username, password, remove: false };
+}
+
 // Soorten opvang: gastouder en bso. Een bureau en een gastouder doen er één of beide van.
 const CARE_TYPES = ['gastouder', 'bso'];
 function parseTypes(list, what = 'soorten opvang') {
@@ -323,4 +336,4 @@ function parseRole(v) {
   return r;
 }
 
-module.exports = { parseHoursSystem, HOURS_SYSTEMS, parseSickDay, parseOrgName, parseAgencyName, parseMonthStatus, MONTH_STATUSES, parseHolidaySettings, HOLIDAY_KEYS, HOLIDAYS_DEFAULT, parseAgencyIds, parseAgencyLinks, parseTypes, parseAgencyRates, CARE_TYPES, parseRole, parseAccountEmail, parseOwnChildren, parseVacations, parseStartDate, DEFAULT_OPENING, parseOpening, parseRates, parseUsers, parseChild, parseEntry, parseMonth, parseId, parseEntryId };
+module.exports = { parseHoursLogin, parseHoursSystem, HOURS_SYSTEMS, parseSickDay, parseOrgName, parseAgencyName, parseMonthStatus, MONTH_STATUSES, parseHolidaySettings, HOLIDAY_KEYS, HOLIDAYS_DEFAULT, parseAgencyIds, parseAgencyLinks, parseTypes, parseAgencyRates, CARE_TYPES, parseRole, parseAccountEmail, parseOwnChildren, parseVacations, parseStartDate, DEFAULT_OPENING, parseOpening, parseRates, parseUsers, parseChild, parseEntry, parseMonth, parseId, parseEntryId };
