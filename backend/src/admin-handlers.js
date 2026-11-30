@@ -58,7 +58,7 @@ async function createAgency({ user, repo, body }) {
   requirePlatform(user);
   const name = v.parseAgencyName(body && body.name);
   if ((await repo.listAgencies()).some((a) => a.name.toLowerCase() === name.toLowerCase())) throw new HttpError(409, 'Dit gastouderbureau staat al in de lijst.');
-  const agency = { id: crypto.randomBytes(6).toString('hex'), name, active: true, types: body && body.types !== undefined ? v.parseTypes(body.types, 'soorten opvang van dit bureau') : ['gastouder'] };
+  const agency = { id: crypto.randomBytes(6).toString('hex'), name, active: true, types: body && body.types !== undefined ? v.parseTypes(body.types, 'soorten opvang van dit bureau') : ['gastouder'], hoursSystem: v.parseHoursSystem(body && body.hoursSystem !== undefined ? body.hoursSystem : '') };
   await repo.saveAgency(agency);
   return { status: 201, jsonBody: agency };
 }
@@ -70,6 +70,7 @@ async function updateAgency({ user, repo, params, body }) {
   const next = { ...a };
   if (body && body.name !== undefined) next.name = v.parseAgencyName(body.name);
   if (body && body.types !== undefined) next.types = v.parseTypes(body.types, 'soorten opvang van dit bureau');
+  if (body && body.hoursSystem !== undefined) next.hoursSystem = v.parseHoursSystem(body.hoursSystem);
   if (body && body.active !== undefined) {
     if (typeof body.active !== 'boolean') throw new HttpError(400, 'Ongeldige waarde voor actief.');
     next.active = body.active;

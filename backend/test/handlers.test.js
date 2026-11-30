@@ -672,6 +672,14 @@ test('gastouderbureaus: platformbeheer maakt de lijst, de gastouder kiest, het c
   assert.deepEqual([renamed.name, renamed.active], ['Bureau Zonnig', true]);
   await assert.rejects(call(admin.updateAgency, { params: { id: a.id }, body: { name: 'Bureau Maan' } }), (e) => e.status === 409);
   await assert.rejects(call(admin.updateAgency, { params: { id: 'bestaatniet1' }, body: { active: false } }), (e) => e.status === 404);
+  // urensysteem per bureau: standaard geen, alleen platformbeheer, alleen bekende waarden
+  assert.equal(renamed.hoursSystem, '');
+  assert.equal((await call(admin.updateAgency, { params: { id: a.id }, body: { hoursSystem: 'portabase' } })).jsonBody.hoursSystem, 'portabase');
+  await assert.rejects(call(admin.updateAgency, { params: { id: a.id }, body: { hoursSystem: 'excel' } }), (e) => e.status === 400);
+  await assert.rejects(admin.updateAgency({ user: plain, repo, env, params: { id: a.id }, body: { hoursSystem: '' } }), (e) => e.status === 403);
+  assert.equal((await call(h.getSettings)).jsonBody.agencies.find((x) => x.id === a.id).hoursSystem, 'portabase');
+  assert.equal((await call(admin.updateAgency, { params: { id: a.id }, body: { hoursSystem: null } })).jsonBody.hoursSystem, '');
+  assert.equal((await call(admin.createAgency, { body: { name: 'Bureau Ster', hoursSystem: 'portabase' } })).jsonBody.hoursSystem, 'portabase');
 });
 
 test('import van de Excel-planning: alleen platformbeheer, voorbeeld zonder opslaan, daarna toevoegen en niet dubbel', async () => {

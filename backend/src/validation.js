@@ -256,6 +256,14 @@ function parseAgencyName(v) {
   return n;
 }
 
+// Urensysteem van een gastouderbureau: waar de uren van de gastouder terecht moeten komen. Leeg = geen (uren insturen kan dan niet).
+const HOURS_SYSTEMS = { portabase: 'Portabase (KidsKonnect)' };
+function parseHoursSystem(v) {
+  if (v === null || v === '') return '';
+  if (typeof v !== 'string' || !Object.hasOwn(HOURS_SYSTEMS, v)) throw bad('Ongeldig urensysteem.');
+  return v;
+}
+
 // Soorten opvang: gastouder en bso. Een bureau en een gastouder doen er één of beide van.
 const CARE_TYPES = ['gastouder', 'bso'];
 function parseTypes(list, what = 'soorten opvang') {
@@ -315,4 +323,4 @@ function parseRole(v) {
   return r;
 }
 
-module.exports = { parseSickDay, parseOrgName, parseAgencyName, parseMonthStatus, MONTH_STATUSES, parseHolidaySettings, HOLIDAY_KEYS, HOLIDAYS_DEFAULT, parseAgencyIds, parseAgencyLinks, parseTypes, parseAgencyRates, CARE_TYPES, parseRole, parseAccountEmail, parseOwnChildren, parseVacations, parseStartDate, DEFAULT_OPENING, parseOpening, parseRates, parseUsers, parseChild, parseEntry, parseMonth, parseId, parseEntryId };
+module.exports = { parseHoursSystem, HOURS_SYSTEMS, parseSickDay, parseOrgName, parseAgencyName, parseMonthStatus, MONTH_STATUSES, parseHolidaySettings, HOLIDAY_KEYS, HOLIDAYS_DEFAULT, parseAgencyIds, parseAgencyLinks, parseTypes, parseAgencyRates, CARE_TYPES, parseRole, parseAccountEmail, parseOwnChildren, parseVacations, parseStartDate, DEFAULT_OPENING, parseOpening, parseRates, parseUsers, parseChild, parseEntry, parseMonth, parseId, parseEntryId };
