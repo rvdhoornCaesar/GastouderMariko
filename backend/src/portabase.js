@@ -82,7 +82,19 @@ async function openSession({ baseUrl, username, password, fetchImpl = fetch }) {
     if (r.status !== 200) throw new PortabaseError('unexpected', `Portabase gaf status ${r.status} voor ${u.pathname}.`);
     return r.text();
   }
-  return { landing: to.pathname, get };
+  // Een formulier versturen (POST, application/x-www-form-urlencoded), zoals de browser doet bij Opslaan. Geeft de status en de
+  // doorverwijzing terug; of het gelukt is, controleert de aanroeper door de pagina daarna opnieuw te lezen.
+  async function send(path, fields) {
+    const u = sameOrigin(path);
+    if (!u) throw new PortabaseError('unexpected', 'Onverwacht adres in Portabase.');
+    if (/verzenden/i.test(u.pathname)) throw new PortabaseError('unexpected', 'Verzenden gebeurt nooit vanuit de app.');
+    const body = new URLSearchParams();
+    for (const [k, v] of fields) body.append(k, v);
+    const r = await go(u.href, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base.origin, referer: u.href }, body: body.toString() });
+    if (r.status === 419) throw new PortabaseError('unexpected', 'Portabase weigerde het opslaan (sessie verlopen). Probeer het opnieuw.');
+    return { status: r.status, location: r.headers.get('location') || '' };
+  }
+  return { landing: to.pathname, get, send };
 }
 
 // Alleen inloggen en vertellen of het lukt (Verbinding testen).
@@ -134,13 +146,39 @@ function parseRegistration(html) {
   let days;
   try { days = JSON.parse(unescapeHtml(m[1])); } catch { throw new PortabaseError('unexpected', 'Het invulscherm van Portabase kon niet worden gelezen.'); }
   const label = (name) => { const r = new RegExp(`<label>\\s*${name}\\s*</label>\\s*<span>([\\s\\S]*?)</span>`, 'i').exec(html); return r ? textOf(r[1]) : ''; };
-  const out = {};
+  const out = {}, dates = [], comments = {};
   for (const [date, d] of Object.entries(days || {})) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-    const blocks = (d && Array.isArray(d.entries) ? d.entries : []).map((e) => ({ start: pad(e && e.startTime), end: pad(e && e.endTime) })).filter((b) => b.start && b.end);
+    dates.push(date);
+    const list = d && Array.isArray(d.entries) ? d.entries : [];
+    comments[date] = list.map((e) => String((e && e.comment) || ''));
+    const blocks = list.map((e) => ({ start: pad(e && e.startTime), end: pad(e && e.endTime) })).filter((b) => b.start && b.end);
     if (blocks.length) out[date] = blocks;
   }
-  return { contractNumber: (CONTRACT_NR.exec(label('Contractnummer')) || [])[1] || null, status: label('Status'), days: out };
+  // Voor opslaan: de CSRF-code en het adres van het formulier (PUT /mijn-uren/urenregistraties/<nr>).
+  const form = /<form\b[^>]*action="([^"]*\/mijn-uren\/urenregistraties\/\d+)"[^>]*>([\s\S]*?)<\/form>/i.exec(html);
+  const token = form && ((/<input\b(?=[^>]*name="_token")[^>]*value="([^"]*)"/i.exec(form[2]) || [])[1]);
+  return { contractNumber: (CONTRACT_NR.exec(label('Contractnummer')) || [])[1] || null, status: label('Status'), days: out,
+    dates: dates.sort(), comments, form: form && token ? { action: unescapeHtml(form[1]), token: unescapeHtml(token) } : null };
+}
+
+// Het scherm Nieuwe urenregistratie (/mijn-uren/urenregistraties/toevoegen): de contracten staan als JSON in het attribuut :contracts van
+// <create-registration-form>, met id (intern nummer), start_date en end_date (UTC) en description ("2025.00051 - naam kind"). Plus de
+// CSRF-code en het adres van het formulier (POST /mijn-uren/urenregistraties met year, month en contract_id).
+const localDate = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString('sv-SE', { timeZone: 'Europe/Amsterdam' }); };
+function parseCreateForm(html) {
+  const m = /<create-registration-form\b[^>]*\s:contracts="([^"]*)"/i.exec(String(html));
+  if (!m) throw new PortabaseError('unexpected', 'Het scherm Nieuwe urenregistratie van Portabase ziet er anders uit dan verwacht.');
+  let list;
+  try { list = JSON.parse(unescapeHtml(m[1])); } catch { throw new PortabaseError('unexpected', 'De contracten in Portabase konden niet worden gelezen.'); }
+  const contracts = (Array.isArray(list) ? list : []).filter((c) => c && Number.isInteger(c.id)).map((c) => {
+    const desc = String(c.description || '');
+    const nr = (CONTRACT_NR.exec(desc) || [])[1] || null;
+    return { id: c.id, contractNumber: nr, childName: desc.replace(/^\s*[\d.]+\s*-\s*/, '').trim(), start: localDate(c.start_date), end: c.end_date ? localDate(c.end_date) : null };
+  });
+  const form = /<form\b[^>]*action="([^"]*\/mijn-uren\/urenregistraties)"[^>]*>([\s\S]*?)<\/form>/i.exec(html);
+  const token = form && ((/<input\b(?=[^>]*name="_token")[^>]*value="([^"]*)"/i.exec(form[2]) || [])[1]);
+  return { contracts, form: form && token ? { action: unescapeHtml(form[1]), token: unescapeHtml(token) } : null };
 }
 
 // Namen vergelijken: hoofdletters, accenten en leestekens tellen niet mee.
@@ -155,4 +193,4 @@ function sameChild(child, pbName) {
   return !!f && p.split(' ')[0] === f.split(' ')[0];
 }
 
-module.exports = { sameChild, normName, login, openSession, parseRegistrationList, parseRegistration, monthOf, PortabaseError };
+module.exports = { parseCreateForm, sameChild, normName, login, openSession, parseRegistrationList, parseRegistration, monthOf, PortabaseError };

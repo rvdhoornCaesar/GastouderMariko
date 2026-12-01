@@ -78,6 +78,7 @@ route('putAgencyLinks', ['PUT'], 'settings/agencies', handlers.putAgencyLinks);
 route('putCareTypes', ['PUT'], 'settings/care-types', handlers.putCareTypes);
 route('putHoursLogin', ['PUT'], 'settings/hours-login', handlers.putHoursLogin);
 route('comparePortabase', ['POST'], 'portabase/compare', handlers.comparePortabase);
+route('fillPortabase', ['POST'], 'portabase/fill', handlers.fillPortabase);
 route('testHoursLogin', ['POST'], 'settings/hours-login/test', handlers.testHoursLogin);
 route('putAgencyRates', ['PUT'], 'settings/agency-rates', handlers.putAgencyRates);
 route('importPlanning', ['POST'], 'import/planning', handlers.importPlanning);
