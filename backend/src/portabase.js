@@ -27,9 +27,9 @@ const textOf = (html) => String(html).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g
 const alertOf = (html) => { const m = /<div[^>]*class="[^"]*alert-danger[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(html); return m ? textOf(m[1]).slice(0, 200) : ''; };
 const isLoginPage = (html) => /<form[^>]*name="login"/i.test(html) && /name="password"/i.test(html);
 
-// Inloggen en alleen vertellen of het lukt. Geeft { ok: true, landing } (het pad waar Portabase na het inloggen heen stuurt) of gooit een
-// PortabaseError met code 'credentials' (gegevens kloppen niet), 'unreachable' (niet bereikbaar of te traag) of 'unexpected' (iets anders).
-async function login({ baseUrl, username, password, fetchImpl = fetch }) {
+// Inloggen. Geeft een sessie terug waarmee de app daarna pagina's kan lezen (sessie.get), of gooit een PortabaseError met code
+// 'credentials' (gegevens kloppen niet), 'unreachable' (niet bereikbaar of te traag) of 'unexpected' (iets anders).
+async function openSession({ baseUrl, username, password, fetchImpl = fetch }) {
   let base;
   try { base = new URL(baseUrl); } catch { throw new PortabaseError('unexpected', 'Ongeldige URL van het urensysteem.'); }
   if (base.protocol !== 'https:') throw new PortabaseError('unexpected', 'De URL van het urensysteem moet met https:// beginnen.');
@@ -68,7 +68,73 @@ async function login({ baseUrl, username, password, fetchImpl = fetch }) {
   if (to.pathname.replace(/\/+$/, '') === '/login' || isLoginPage(body)) {
     throw new PortabaseError('credentials', alertOf(body) || 'Ongeldige gebruikersnaam of wachtwoord.');
   }
-  return { ok: true, landing: to.pathname };
+
+  // Een pagina binnen Portabase lezen (alleen GET, alleen op hetzelfde adres). Een doorverwijzing naar /login betekent dat de sessie weg is.
+  async function get(path) {
+    const u = sameOrigin(path);
+    if (!u) throw new PortabaseError('unexpected', 'Onverwacht adres in Portabase.');
+    const r = await go(u.href);
+    if (r.status >= 300 && r.status < 400) {
+      const loc = sameOrigin(r.headers.get('location') || '');
+      if (loc && loc.pathname.replace(/\/+$/, '') === '/login') throw new PortabaseError('unexpected', 'De sessie bij Portabase is verlopen. Probeer het opnieuw.');
+      throw new PortabaseError('unexpected', `Portabase stuurde ${u.pathname} door naar een andere pagina.`);
+    }
+    if (r.status !== 200) throw new PortabaseError('unexpected', `Portabase gaf status ${r.status} voor ${u.pathname}.`);
+    return r.text();
+  }
+  return { landing: to.pathname, get };
 }
 
-module.exports = { login, PortabaseError };
+// Alleen inloggen en vertellen of het lukt (Verbinding testen).
+async function login(opts) {
+  const s = await openSession(opts);
+  return { ok: true, landing: s.landing };
+}
+
+// --- Pagina's lezen. Portabase heeft geen API; deze functies lezen de HTML zoals de server die stuurt (zie README). Ze geven alleen
+// contractnummers, datums en tijden terug, geen namen of adressen.
+const unescapeHtml = (s) => String(s).replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+const MONTHS = { jan: 1, feb: 2, mrt: 3, maa: 3, apr: 4, mei: 5, jun: 6, jul: 7, aug: 8, sep: 9, okt: 10, nov: 11, dec: 12 };
+// "nov 2026" of "november 2026" -> "2026-11"
+function monthOf(text) {
+  const m = /([a-z]{3})[a-z]*\.?\s+(\d{4})/i.exec(String(text));
+  const n = m && MONTHS[m[1].toLowerCase()];
+  return n ? `${m[2]}-${String(n).padStart(2, '0')}` : null;
+}
+const CONTRACT_NR = /\b(\d{4}\.\d{3,6})\b/;
+const pad = (t) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(t || '').trim()); return m ? `${m[1].padStart(2, '0')}:${m[2]}` : ''; };
+
+// Lijst op /mijn-uren/urenregistraties: per registratie het nummer, de maand, het contractnummer en of hij nog te wijzigen is
+// (alleen dan staat er een link naar .../wijzigen; na verzenden niet meer).
+function parseRegistrationList(html) {
+  const out = [];
+  for (const row of String(html).match(/<tr[\s>][\s\S]*?<\/tr>/gi) || []) {
+    const id = (/\/mijn-uren\/urenregistraties\/(\d+)(?=["\/])/.exec(row) || [])[1];
+    if (!id) continue;
+    const cells = (row.match(/<td[\s\S]*?<\/td>/gi) || []).map(textOf);
+    const month = cells.map(monthOf).find(Boolean) || null;
+    const nr = cells.map((c) => (CONTRACT_NR.exec(c) || [])[1]).find(Boolean) || null;
+    if (!month || !nr) continue;
+    out.push({ id, month, contractNumber: nr, editable: new RegExp(`/urenregistraties/${id}/wijzigen`).test(row) });
+  }
+  return out;
+}
+
+// De wijzigen-pagina: de dagen staan als JSON in het attribuut :days van <registration-editor>. Per dag de blokken met begin- en eindtijd
+// (alleen ingevulde blokken). Het contractnummer en de status staan links op de pagina.
+function parseRegistration(html) {
+  const m = /<registration-editor\b[^>]*\s:days="([^"]*)"/i.exec(String(html));
+  if (!m) throw new PortabaseError('unexpected', 'Het invulscherm van Portabase ziet er anders uit dan verwacht.');
+  let days;
+  try { days = JSON.parse(unescapeHtml(m[1])); } catch { throw new PortabaseError('unexpected', 'Het invulscherm van Portabase kon niet worden gelezen.'); }
+  const label = (name) => { const r = new RegExp(`<label>\\s*${name}\\s*</label>\\s*<span>([\\s\\S]*?)</span>`, 'i').exec(html); return r ? textOf(r[1]) : ''; };
+  const out = {};
+  for (const [date, d] of Object.entries(days || {})) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const blocks = (d && Array.isArray(d.entries) ? d.entries : []).map((e) => ({ start: pad(e && e.startTime), end: pad(e && e.endTime) })).filter((b) => b.start && b.end);
+    if (blocks.length) out[date] = blocks;
+  }
+  return { contractNumber: (CONTRACT_NR.exec(label('Contractnummer')) || [])[1] || null, status: label('Status'), days: out };
+}
+
+module.exports = { login, openSession, parseRegistrationList, parseRegistration, monthOf, PortabaseError };

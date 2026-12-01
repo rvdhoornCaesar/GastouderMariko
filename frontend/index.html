@@ -351,6 +351,13 @@
       <h2 id="monthTitle"></h2>
       <div id="summary"></div>
     </div>
+    <div class="card noprint" id="pbCard" hidden>
+      <h2>Vergelijken met Portabase</h2>
+      <p class="hint">Legt de geschreven uren van deze maand naast wat er in Portabase staat, per contractnummer. Dit leest alleen: er wordt niets in Portabase ingevuld, gewijzigd of verzonden. Contracten worden gekoppeld op contractnummer (zoals 2025.00051): vul dat bij Kinderen in zoals het in Portabase staat.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select id="pbAgency" style="width:auto" hidden aria-label="Gastouderbureau"></select><button class="btn secondary" type="button" id="pbGo">Vergelijken</button></div>
+      <div id="pbResult" style="margin-top:10px"></div>
+      <div class="err" id="pbErr"></div>
+    </div>
     <div class="card noprint" id="takeCard">
       <h2>Geplande uren overnemen</h2>
       <p class="hint">Vult voor een kind de dagen van deze maand tot en met vandaag in volgens de vaste tijden van het contract, voor dagen waarvoor nog niets is ingevuld. Vakantiedagen (van het kind of de gastouder) en dagen vóór de begindatum worden overgeslagen. Daarna kun je registraties nog aanpassen met ✎ (bij Uren invullen).</p>
@@ -1259,6 +1266,7 @@
   function renderTake() {
     const m = $('month').value;
     $('takeCard').hidden = !can('entries:write');
+    renderPb();
     if (!m) return;
     const rows = state.children.map((c) => ({ c, list: takeoverFor(c, m) })).filter((r) => r.list.length);
     $('takeList').innerHTML = rows.length ? rows.map(({ c, list }) => {
@@ -1296,6 +1304,39 @@
     .sort((a, b) => a.date.localeCompare(b.date) || childNameOf(a).localeCompare(childNameOf(b), 'nl') || a.start.localeCompare(b.start));
 
   let monthSeq = 0;
+  // Vergelijken met Portabase: alleen voor beheerders, bij bureaus met Portabase, een URL en opgeslagen inloggegevens.
+  const PB_STATUS = { gelijk: ['ok', '✓ Gelijk'], verschil: ['err', 'Verschilt'], ontbreekt: ['err', 'Nog geen registratie in Portabase'],
+    verzonden: ['sub', 'Al verzonden in Portabase (niet vergeleken)'], 'alleen-portabase': ['sub', 'Staat alleen in Portabase (dit contractnummer staat in de app niet bij dit bureau)'], overgeslagen: ['sub', 'Overgeslagen (te veel registraties)'] };
+  let pbLast = null;
+  const pbAgencies = () => (state.settings.agencies || []).filter((a) => a.hoursSystem === 'portabase' && a.hoursUrl && (state.settings.hoursLogins || []).some((l) => l.agencyId === a.id));
+  function renderPb() {
+    const list = can('settings:write') ? pbAgencies() : [];
+    $('pbCard').hidden = !list.length;
+    if (!list.length) return;
+    const cur = $('pbAgency').value;
+    $('pbAgency').innerHTML = list.map((a) => `<option value="${esc(a.id)}" ${a.id === cur ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
+    $('pbAgency').hidden = list.length < 2;
+    const r = pbLast && pbLast.month === $('month').value && pbLast.agencyId === $('pbAgency').value ? pbLast : null;
+    if (!r) { $('pbResult').innerHTML = ''; return; }
+    const blocks = (l) => (l.length ? l.map((x) => x.replace('-', '–')).join(', ') : '—');
+    const h = (n) => (n === null ? '—' : n.toFixed(2).replace('.', ','));
+    $('pbResult').innerHTML = (r.results.length ? `<table><tr><th>Contract</th><th>Kind</th><th class="num">App</th><th class="num">Portabase</th><th>Uitkomst</th></tr>${r.results.map((x) => {
+      const [cls, label] = PB_STATUS[x.status] || ['sub', x.status];
+      return `<tr><td>${esc(x.contractNumber)}</td><td>${esc(x.child || '—')}</td><td class="num">${h(x.status === 'alleen-portabase' ? null : x.appHours)}</td><td class="num">${h(x.portabaseHours)}</td><td><span class="${cls}">${label}</span>${x.diffs.length ? `<details><summary>${x.diffs.length} ${x.diffs.length === 1 ? 'dag' : 'dagen'} anders</summary>${x.diffs.map((d) => `<div class="sub">${nlDate(d.date)}: app ${blocks(d.app)} · Portabase ${blocks(d.portabase)}</div>`).join('')}</details>` : ''}</td></tr>`;
+    }).join('')}</table>` : '<div class="empty">Geen contracten bij dit bureau in deze maand, en niets in Portabase.</div>')
+      + (r.noNumber.length ? `<div class="warn" style="margin-top:8px">Zonder contractnummer (niet te vergelijken): ${esc(r.noNumber.join(', '))}. Vul het nummer in bij Kinderen.</div>` : '')
+      + `<div class="sub" style="margin-top:6px">Vergeleken om ${new Date(r.at).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })}.</div>`;
+  }
+  $('pbAgency').addEventListener('change', renderPb);
+  $('pbGo').addEventListener('click', async () => {
+    const btn = $('pbGo'), month = $('month').value, agencyId = $('pbAgency').value;
+    btn.disabled = true; btn.textContent = 'Bezig met vergelijken…'; $('pbErr').textContent = '';
+    try { pbLast = { ...(await api('POST', 'portabase/compare', { agencyId, month })), at: new Date().toISOString() }; }
+    catch (e) { if (!e.noAccess) $('pbErr').textContent = e.message; }
+    btn.disabled = false; btn.textContent = 'Vergelijken';
+    renderPb();
+  });
+
   async function renderMonth() {
     if ($('month').value && gStart() && $('month').value < gStart().slice(0, 7)) $('month').value = gStart().slice(0, 7);
     updateNavLimits();

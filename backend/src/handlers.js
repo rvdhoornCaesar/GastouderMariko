@@ -203,6 +203,83 @@ async function testHoursLogin({ user, repo, body, env, now = new Date(), fetchIm
   return { status: 200, jsonBody: { ...result, hoursLogins: hoursLogins.publicView(list) } };
 }
 
+// Vergelijken met Portabase (alleen lezen): logt in met de opgeslagen gegevens, zoekt per contractnummer de registratie van die maand op
+// en legt de dagen en tijden naast de geschreven uren in de app. Er wordt niets in Portabase veranderd. Contracten worden gekoppeld op
+// contractnummer (zoals in Portabase, bijvoorbeeld 2025.00051). Uit Portabase komen alleen contractnummers, datums en tijden mee.
+const MAX_PORTABASE_READS = 25;
+const blockKey = (b) => `${b.start}-${b.end}`;
+const hoursOf = (days) => Object.values(days).flat().reduce((t, b) => t + (toMinutes(b.end) - toMinutes(b.start)) / 60, 0);
+const toMinutes = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+async function comparePortabase({ user, repo, body, env, now = new Date(), fetchImpl }) {
+  perm.require(user, 'settings:write');
+  const month = v.parseMonth(body && body.month);
+  const agencyId = body && typeof body.agencyId === 'string' ? body.agencyId : '';
+  const agency = (await repo.listAgencies()).find((a) => a.id === agencyId);
+  if (!agency || agency.hoursSystem !== 'portabase') throw new HttpError(400, 'Voor dit gastouderbureau is geen Portabase ingesteld.');
+  if (!agency.hoursUrl) throw new HttpError(400, 'Voor dit gastouderbureau is nog geen URL van het urensysteem ingesteld (Admin → Gastouderbureaus).');
+  const login = (await repo.getHoursLogins()).find((l) => l.agencyId === agencyId);
+  if (!login) throw new HttpError(400, 'Vul eerst bij Instellingen de inloggegevens voor dit urensysteem in.');
+  // Lukte inloggen de vorige keer niet, dan niet opnieuw proberen (anders raakt het account geblokkeerd): eerst de gegevens controleren.
+  if (login.lastTest && !login.lastTest.ok && /mislukt/i.test(login.lastTest.message)) throw new HttpError(400, 'Inloggen bij het urensysteem lukte de vorige keer niet. Controleer de inloggegevens bij Instellingen en klik op Verbinding testen.');
+  let password;
+  try { password = hoursLogins.unseal(login.password, agencyId, env); } catch { throw new HttpError(400, 'Het opgeslagen wachtwoord kan niet worden gelezen. Vul het wachtwoord opnieuw in bij Instellingen.'); }
+
+  // De app: contracten bij dit bureau die in deze maand lopen, met hun geschreven uren, gegroepeerd op contractnummer.
+  const first = `${month}-01`, last = `${month}-31`;
+  const startDate = await repo.getStartDate();
+  const children = await repo.listChildren();
+  const entries = (await repo.listEntriesOfMonth(month)).filter((e) => !startDate || e.date >= startDate);
+  const app = new Map(), noNumber = [];
+  for (const c of children) for (const k of c.contracts) {
+    if (k.agencyId !== agencyId || (k.start && k.start > last) || (k.end && k.end < first)) continue;
+    const mine = entries.filter((e) => e.contractId === k.id);
+    const nr = String(k.number || '').trim();
+    if (!nr) { if (mine.length) noNumber.push(c.name); continue; }
+    const cur = app.get(nr) || { contractNumber: nr, child: c.name, days: {} };
+    for (const e of mine) (cur.days[e.date] ||= []).push({ start: e.start, end: e.end });
+    app.set(nr, cur);
+  }
+
+  // Portabase: inloggen, de lijst met registraties lezen en per contractnummer de registratie van deze maand openen.
+  let session;
+  try { session = await portabase.openSession({ baseUrl: agency.hoursUrl, username: login.username, password, ...(fetchImpl ? { fetchImpl } : {}) }); }
+  catch (e) {
+    if (!(e instanceof portabase.PortabaseError)) throw e;
+    const message = e.code === 'credentials' ? `Inloggen mislukt: ${e.message}` : e.message;
+    if (e.code === 'credentials') await repo.setHoursLogins((await repo.getHoursLogins()).map((l) => (l.agencyId === agencyId ? { ...l, lastTest: { at: now.toISOString(), ok: false, message } } : l)));
+    throw new HttpError(502, message);
+  }
+  const results = [];
+  try {
+    const regs = portabase.parseRegistrationList(await session.get('/mijn-uren/urenregistraties')).filter((r) => r.month === month);
+    const byNr = new Map(regs.map((r) => [r.contractNumber, r]));
+    const numbers = [...new Set([...app.keys(), ...byNr.keys()])].sort();
+    let reads = 0;
+    for (const nr of numbers) {
+      const a = app.get(nr), r = byNr.get(nr), appDays = a ? a.days : {};
+      const row = { contractNumber: nr, child: a ? a.child : null, appHours: hoursOf(appDays), portabaseHours: null, status: '', diffs: [] };
+      if (!a) row.status = 'alleen-portabase';
+      else if (!r) row.status = 'ontbreekt';
+      else if (!r.editable) row.status = 'verzonden';
+      else if (++reads > MAX_PORTABASE_READS) row.status = 'overgeslagen';
+      else {
+        const reg = portabase.parseRegistration(await session.get(`/mijn-uren/urenregistraties/${r.id}/wijzigen`));
+        row.portabaseHours = hoursOf(reg.days);
+        for (const date of [...new Set([...Object.keys(appDays), ...Object.keys(reg.days)])].sort()) {
+          const x = (appDays[date] || []).map(blockKey).sort(), y = (reg.days[date] || []).map(blockKey).sort();
+          if (x.join() !== y.join()) row.diffs.push({ date, app: x, portabase: y });
+        }
+        row.status = row.diffs.length ? 'verschil' : 'gelijk';
+      }
+      results.push(row);
+    }
+  } catch (e) {
+    if (!(e instanceof portabase.PortabaseError)) throw e;
+    throw new HttpError(502, e.message);
+  }
+  return { status: 200, jsonBody: { month, agencyId, results, noNumber } };
+}
+
 // Nieuwe organisaties moeten eerst een gastouderbureau kiezen (onboarding) voordat er kinderen bij kunnen. Bestaande organisaties zijn daarvan vrijgesteld.
 async function agencyRequired(repo, user) {
   const org = user && user.instanceId ? await repo.getOrganisation(user.instanceId) : null;
@@ -617,4 +694,4 @@ async function deleteAccount({ user, repo, params }) {
   return { status: 204 };
 }
 
-module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin, testHoursLogin };
+module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin, testHoursLogin, comparePortabase };
