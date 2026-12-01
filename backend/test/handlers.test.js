@@ -1109,6 +1109,9 @@ test('vergelijken met Portabase: op contractnummer en anders op naam; gelijk, ve
   // zonder gastouderbureau (zoals na de Excel-import): wordt overgeslagen, ook als de naam in Portabase staat, maar wel gemeld
   const noAg = async (firstName, lastName) => (await call(h.createChild, { body: { firstName, lastName, contracts: [K({ start: '2027-01-01', end: '2027-12-31' })] } })).jsonBody;
   const iris = await noAg('Iris', 'IJs'), karel = await noAg('Karel', 'Kers');
+  const lies = await mk('Lies', 'Laan', '');   // registratie al verwerkt in Portabase (staat onder Verwerkte uren)
+  await repo.setMonthStatus(d.id, '2027-03', 'betaald', 'x', '2027-04-01T00:00:00Z');   // betaald blijft betaald
+  await repo.setMonthStatus(b.id, '2027-03', 'ingediend', 'x', '2027-04-01T00:00:00Z');   // Bram is afgekeurd: status gaat terug
   const add = (child, date, start, end) => call(h.createEntry, { body: { date, contractId: child.contracts[0].id, start, end } });
   await add(a, '2027-03-02', '09:00', '17:00'); await add(a, '2027-03-03', '07:30', '08:30'); await add(a, '2027-03-03', '15:00', '18:00');
   await add(b, '2027-03-02', '08:00', '12:00'); await add(b, '2027-03-04', '08:00', '12:00');
@@ -1116,7 +1119,7 @@ test('vergelijken met Portabase: op contractnummer en anders op naam; gelijk, ve
   await add(karel, '2027-03-05', '08:00', '12:00');
   await add(a, '2027-04-01', '08:00', '12:00');   // andere maand telt niet mee
   // nagebootste Portabase met verzonnen registraties voor maart 2027
-  const reg = (days) => `<span><label>Contractnummer</label><span>x</span></span><form><registration-editor :days="${JSON.stringify(days).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></registration-editor></form>`;
+  const reg = (days, status = 'Nieuw') => `<span><label>Contractnummer</label><span>x</span></span><span><label>Status</label><span>${status}</span></span><form><registration-editor :days="${JSON.stringify(days).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></registration-editor></form>`;
   const day = (...blocks) => ({ entries: blocks.length ? blocks.map(([x, y]) => ({ startTime: x, endTime: y, comment: '', hours: 1 })) : [{ startTime: '', endTime: '', comment: '', hours: null }] });
   const row = (period, nr, name, rid, edit = true) => `<tr><td>${period}</td><td>${nr}</td><td>Ouder</td><td>${name}</td><td></td><td><a href="https://vergelijk.opvanguren.nl/mijn-uren/urenregistraties/${rid}${edit ? '/wijzigen' : ''}">x</a></td></tr>`;
   const pages = {
@@ -1127,8 +1130,9 @@ test('vergelijken met Portabase: op contractnummer en anders op naam; gelijk, ve
       ${row('mrt 2027', '2027.00009', 'Iris IJs', 109, false)}${row('feb 2027', '2027.00003', 'Cas Cor', 99)}
     </tbody></table>`,
     '/mijn-uren/urenregistraties/toevoegen': `<form method="POST" action="https://vergelijk.opvanguren.nl/mijn-uren/urenregistraties"><input name="_token" type="hidden" value="t2"><create-registration-form :contracts="${JSON.stringify([{ id: 503, start_date: '2026-12-31T23:00:00.000000Z', end_date: '2027-12-30T23:00:00.000000Z', description: '2027.00003 - Cas Cor' }]).replace(/"/g, '&quot;')}"></create-registration-form></form>`,
+    '/mijn-uren/urenregistraties/verwerkt': `<table><thead><tr><th>Periode</th><th>Contractnummer</th><th>Ouder(s)</th><th>Naam kind</th><th>Uren</th><th>Opties</th></tr></thead><tbody>${row('mrt 2027', '2027.00010', 'Lies Laan', 110, false)}${row('feb 2027', '2027.00001', 'Anna Appel', 90, false)}</tbody></table>`,
     '/mijn-uren/urenregistraties/101/wijzigen': reg({ '2027-03-01': day(), '2027-03-02': day(['09:00', '17:00']), '2027-03-03': day(['15:00', '18:00'], ['7:30', '8:30']) }),
-    '/mijn-uren/urenregistraties/102/wijzigen': reg({ '2027-03-02': day(['08:00', '12:30']), '2027-03-06': day(['08:00', '09:00']) }),
+    '/mijn-uren/urenregistraties/102/wijzigen': reg({ '2027-03-02': day(['08:00', '12:30']), '2027-03-06': day(['08:00', '09:00']) }, 'Afgekeurd'),
     '/mijn-uren/urenregistraties/105/wijzigen': reg({ '2027-03-05': day(['08:00', '12:00']) }),
     '/mijn-uren/urenregistraties/106/wijzigen': reg({ '2027-03-08': day(['13:00', '17:00']) }),
   };
@@ -1152,7 +1156,13 @@ test('vergelijken met Portabase: op contractnummer en anders op naam; gelijk, ve
   assert.deepEqual(r.results.map((x) => [x.child, x.contractNumber, x.status, x.matchedBy]), [
     ['Anna Appel', '2027.00001', 'gelijk', 'nummer'], ['Bram Boom', '2027.00002', 'verschil', 'nummer'], ['Cas Cor', '2027.00003', 'ontbreekt', null],
     ['Dirk Dam', '2027.00004', 'verzonden', 'nummer'], ['Eva Eik', '2027.00005', 'gelijk', 'naam'], ['Fien Vos', '2027.00006', 'gelijk', 'naam'],
-    ['Gijs Gans', null, 'twijfel', null], ['Iris IJs', '2027.00009', 'alleen-portabase', null]]);
+    ['Gijs Gans', null, 'twijfel', null], ['Iris IJs', '2027.00009', 'alleen-portabase', null], ['Lies Laan', '2027.00010', 'verwerkt', 'naam']]);
+  // al verzonden of verwerkt: status 'Uren ingediend' in de app; 'betaald' blijft staan; de anderen krijgen geen status
+  assert.equal(r.monthStatus[`${lies.id}|2027-03`].status, 'ingediend');
+  assert.equal(r.monthStatus[`${d.id}|2027-03`].status, 'betaald');
+  assert.equal(r.monthStatus[`${a.id}|2027-03`], undefined);
+  assert.equal(by['Bram Boom'].rejected, true); assert.equal(by['Anna Appel'].rejected, undefined);
+  assert.equal(r.monthStatus[`${b.id}|2027-03`], undefined);
   assert.equal(by['Iris IJs'].appHours, null);
   assert.ok(r.noAgency.includes('Iris IJs') && r.noAgency.includes('Karel Kers') && !r.noAgency.includes('Anna Appel'));
   assert.equal(by['Anna Appel'].appHours, 12); assert.equal(by['Anna Appel'].portabaseHours, 12);
@@ -1167,12 +1177,12 @@ test('vergelijken met Portabase: op contractnummer en anders op naam; gelijk, ve
   // alleen lezen: na het inloggen uitsluitend GET-verzoeken, en nooit naar verzenden
   assert.ok(seen.filter((x) => !x.endsWith('/login')).every((x) => x.startsWith('GET ')));
   assert.ok(!seen.some((x) => x.includes('verzenden')));
-  assert.deepEqual(seen.slice(3).sort(), ['GET /mijn-uren/urenregistraties', ...[101, 102, 105, 106].map((n) => `GET /mijn-uren/urenregistraties/${n}/wijzigen`), 'GET /mijn-uren/urenregistraties/toevoegen']);
+  assert.deepEqual(seen.slice(3).sort(), ['GET /mijn-uren/urenregistraties', ...[101, 102, 105, 106].map((n) => `GET /mijn-uren/urenregistraties/${n}/wijzigen`), 'GET /mijn-uren/urenregistraties/toevoegen', 'GET /mijn-uren/urenregistraties/verwerkt'].sort());
   // gegevens kloppen niet: foutmelding, en daarna niet opnieuw proberen tot de verbinding weer is getest
   const wrong = async (url, init = {}) => { const u = new URL(url); if (u.pathname === '/login' && init.method === 'POST') return new Response('', { status: 302, headers: { location: `${u.origin}/login` } }); return fake(url, init); };
   await assert.rejects(cmp({ fetchImpl: wrong }), (x) => x.status === 502 && /Inloggen mislukt/.test(x.message));
   await assert.rejects(cmp(), (x) => x.status === 400 && /vorige keer/.test(x.message));
-  for (const ch of [a, b, c, d, e, f, g, iris, karel]) await call(h.deleteChild, { params: { id: ch.id } });
+  for (const ch of [a, b, c, d, e, f, g, iris, karel, lies]) { await repo.setMonthStatus(ch.id, '2027-03', 'geen'); await call(h.deleteChild, { params: { id: ch.id } }); }
   await h.putHoursLogin({ user: fixedUser, repo, env: kenv, body: { agencyId: id, remove: true } });
   await repo.setAgencyLinks(linksBefore);
 });
@@ -1198,12 +1208,12 @@ test('invullen in Portabase: maakt de registratie gelijk aan de app, houdt opmer
     return `<form method="POST" action="https://invul.opvanguren.nl/mijn-uren/urenregistraties/${rid}" accept-charset="UTF-8"><input name="_method" type="hidden" value="PUT"><input name="_token" type="hidden" value="tok-${rid}"><registration-editor :days="${JSON.stringify(days).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></registration-editor></form>`;
   };
   const row = (nr, name, rid, edit = true) => `<tr><td>mrt 2027</td><td>${nr}</td><td>O</td><td>${name}</td><td></td><td><a href="https://invul.opvanguren.nl/mijn-uren/urenregistraties/${rid}${edit ? '/wijzigen' : ''}">x</a></td></tr>`;
-  const created = [];
+  const created = [], sent = new Set();
   const contracts = [{ id: 505, start_date: '2026-12-31T23:00:00.000000Z', end_date: '2027-12-30T23:00:00.000000Z', description: '2027.00005 - Eva Maria Eik' },
     { id: 506, start_date: '2025-12-31T23:00:00.000000Z', end_date: '2026-12-30T23:00:00.000000Z', description: '2026.00006 - Olaf Oud' }];   // afgelopen contract
   const toevoegen = `<form method="POST" action="https://invul.opvanguren.nl/mijn-uren/urenregistraties"><input name="_token" type="hidden" value="tok-new"><create-registration-form :contracts="${JSON.stringify(contracts).replace(/"/g, '&quot;')}"></create-registration-form></form>`;
   const listOf = () => `<table><thead><tr><th>Periode</th><th>Contractnummer</th><th>Ouder(s)</th><th>Naam kind</th><th>Uren</th><th>Opties</th></tr></thead><tbody>
-    ${row('2027.00001', 'Anna Appel', 101)}${row('2027.00004', 'Dirk Dam', 104, false)}${row('2027.00007', 'Gijs Gans', 107)}${row('2027.00008', 'Gijs Gans', 108)}${created.map((x) => row(x.nr, x.name, x.rid)).join('')}</tbody></table>`;
+    ${row('2027.00001', 'Anna Appel', 101)}${row('2027.00004', 'Dirk Dam', 104, false)}${row('2027.00007', 'Gijs Gans', 107)}${row('2027.00008', 'Gijs Gans', 108)}${created.map((x) => row(x.nr, x.name, x.rid, !sent.has(String(x.rid)))).join('')}</tbody></table>`;
   const seen = [];
   const fake = async (url, init = {}) => {
     const u = new URL(url), method = init.method || 'GET';
@@ -1223,6 +1233,9 @@ test('invullen in Portabase: maakt de registratie gelijk aan de app, houdt opmer
     }
     const m = /^\/mijn-uren\/urenregistraties\/(\d+)(\/wijzigen)?$/.exec(u.pathname);
     if (m && method === 'GET' && m[2] && store[m[1]]) return resp(200, page(m[1]));
+    const v2 = /^\/mijn-uren\/urenregistraties\/(\d+)\/verzenden$/.exec(u.pathname);
+    if (v2 && method === 'GET') return resp(200, `<div class="message alert alert-info"><form method="POST" action="https://invul.opvanguren.nl/mijn-uren/urenregistraties/${v2[1]}/verzenden" accept-charset="UTF-8"><input name="_token" type="hidden" value="tok-send"><h3>Bevestiging</h3><button type="submit">Doorgaan</button></form></div>`);
+    if (v2 && method === 'POST') { if (new URLSearchParams(init.body).get('_token') === 'tok-send') sent.add(v2[1]); return resp(302, '', { location: `${u.origin}/mijn-uren/urenregistraties` }); }
     if (m && method === 'POST' && !m[2]) {
       const f = new URLSearchParams(init.body); posts.push(f);
       if (f.get('_method') !== 'PUT' || f.get('_token') !== `tok-${m[1]}`) return resp(419, '');
@@ -1265,6 +1278,22 @@ test('invullen in Portabase: maakt de registratie gelijk aan de app, houdt opmer
   await add(a, '2027-03-10', '08:00', '09:00'); ignoreSave = true;
   const r2 = (await fill(['2027.00001'])).jsonBody.results[0];
   assert.equal(r2.ok, false); assert.match(r2.message, /nog anders/);
+  // verzenden naar de ouder: alleen als Portabase gelijk is aan de app; daarna status 'Uren ingediend'
+  const send = (contractNumbers, extra = {}) => h.sendPortabase({ user: fixedUser, repo, env: kenv, body: { agencyId: id, month: '2027-03', contractNumbers }, fetchImpl: fake, ...extra });
+  await assert.rejects(send([]), (x) => x.status === 400);
+  await assert.rejects(send(['2027.00005'], { user: { ...fixedUser, role: 'gebruiker', fixed: false } }), (x) => x.status === 403);
+  const s1 = (await send(['2027.00001', '2027.00004', '2027.00005'])).jsonBody;
+  assert.deepEqual(s1.results.map((x) => [x.contractNumber, x.ok]), [['2027.00001', false], ['2027.00004', false], ['2027.00005', true]]);
+  assert.match(s1.results[0].message, /niet gelijk/); assert.match(s1.results[1].message, /Al verzonden/);
+  assert.deepEqual([...sent], ['200']);   // Anna is niet gelijk (10 maart ontbreekt in Portabase): niet verzonden
+  assert.equal(s1.monthStatus[`${e.id}|2027-03`].status, 'ingediend');
+  assert.equal(s1.monthStatus[`${a.id}|2027-03`], undefined);
+  assert.match((await send(['2027.00005'])).jsonBody.results[0].message, /Al verzonden/);
+  assert.ok(!seen.some((x) => x.startsWith('POST') && x.includes('verzenden') && !x.endsWith('/200/verzenden')));
+  // de gewone send weigert verzenden altijd
+  const sess = await require('../src/portabase').openSession({ baseUrl: 'https://invul.opvanguren.nl', username: 'x', password: 'y', fetchImpl: fake });
+  await assert.rejects(sess.send('/mijn-uren/urenregistraties/101/verzenden', []), /nooit/);
+  await repo.setMonthStatus(e.id, '2027-03', 'geen');
   for (const ch of [a, d, g, e, o]) await call(h.deleteChild, { params: { id: ch.id } });
   await h.putHoursLogin({ user: fixedUser, repo, env: kenv, body: { agencyId: id, remove: true } });
   await repo.setAgencyLinks(linksBefore);

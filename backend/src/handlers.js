@@ -270,6 +270,17 @@ async function portabaseSetup({ user, repo, body, env, now, fetchImpl }) {
   }
   const doubtful = new Set(pairs.flatMap((x) => x.ambiguous || []));   // staan al als 'mogelijk' bij een twijfelgeval
   for (const r of free) if (!doubtful.has(r)) pairs.push({ a: null, r });
+  // Geen registratie in de lijst? Dan kan hij al verwerkt zijn (goedgekeurd door de ouder): die staan onder Verwerkte uren. Daar ook kijken,
+  // zodat er niet nog een registratie wordt aangemaakt. Kan die pagina niet gelezen worden, dan gaat het zonder.
+  if (pairs.some((x) => x.a && !x.r && !x.ambiguous)) {
+    let done = [];
+    try { done = portabase.parseRegistrationList(await session.get('/mijn-uren/urenregistraties/verwerkt')).filter((r) => r.month === month); } catch (e) { if (!(e instanceof portabase.PortabaseError)) throw e; }
+    for (const p of pairs.filter((x) => x.a && !x.r && !x.ambiguous)) {
+      const byNr = p.a.contractNumber && done.filter((r) => r.contractNumber === p.a.contractNumber);
+      const cands = byNr && byNr.length ? byNr : done.filter((r) => portabase.sameChild(p.a.childObj, r.childName));
+      if (cands.length === 1) { p.r = { ...cands[0], editable: false, processed: true }; p.by = byNr && byNr.length ? 'nummer' : 'naam'; done.splice(done.indexOf(cands[0]), 1); }
+    }
+  }
   // Nog geen registratie: het contract in Portabase opzoeken (scherm Nieuwe urenregistratie) om hem te kunnen aanmaken. Ook hier eerst op
   // contractnummer en anders op naam, alleen contracten die in deze maand lopen, en alleen als er precies één past.
   let create = null;
@@ -297,7 +308,7 @@ const portabaseFail = (e) => { if (e instanceof portabase.PortabaseError) throw 
 
 async function comparePortabase(args) {
   const { month, agencyId, session, pairs, noAgency } = await portabaseSetup({ now: new Date(), ...args });
-  const results = [];
+  const results = [], toSubmitted = [], toRejected = [];
   try {
     let reads = 0;
     for (const { a, r, by, ambiguous } of pairs) {
@@ -308,19 +319,33 @@ async function comparePortabase(args) {
       if (!a) row.status = 'alleen-portabase';
       else if (ambiguous) row.status = 'twijfel';
       else if (!r) { row.status = 'ontbreekt'; row.diffs = diffsOf(appDays, {}); if (pairs.find((x) => x.a === a).c) { row.contractNumber = pairs.find((x) => x.a === a).c.contractNumber; row.creatable = true; } }
-      else if (!r.editable) row.status = 'verzonden';
+      else if (!r.editable) row.status = r.processed ? 'verwerkt' : 'verzonden';
       else if (++reads > MAX_PORTABASE_READS) row.status = 'overgeslagen';
       else {
         const reg = portabase.parseRegistration(await session.get(`/mijn-uren/urenregistraties/${r.id}/wijzigen`));
         row.portabaseHours = hoursOf(reg.days);
         row.diffs = diffsOf(appDays, reg.days);
         row.status = row.diffs.length ? 'verschil' : 'gelijk';
+        // Afgekeurd door de ouder: de registratie is weer te wijzigen en de status in Portabase zegt het (zoals "Afgekeurd").
+        row.portabaseStatus = reg.status || '';
+        if (/afgekeur/i.test(reg.status || '')) { row.rejected = true; if (a) toRejected.push(a.childObj.id); }
       }
+      // Al verzonden of verwerkt in Portabase: in de app de status 'Uren ingediend' zetten als er nog geen status is (nooit terug van 'betaald').
+      if (a && (row.status === 'verzonden' || row.status === 'verwerkt')) toSubmitted.push(a.childObj.id);
       results.push(row);
     }
   } catch (e) { portabaseFail(e); }
+  const statuses = await args.repo.listMonthStatuses();
+  const stamp = new Date().toISOString();
+  for (const childId of new Set(toSubmitted)) {
+    if (!statuses.some((x) => x.childId === childId && x.month === month)) await args.repo.setMonthStatus(childId, month, 'ingediend', args.user.email, stamp);
+  }
+  // Afgekeurd: 'Uren ingediend' klopt niet meer, dus terug naar geen status ('betaald' blijft staan).
+  for (const childId of new Set(toRejected)) {
+    if (statuses.some((x) => x.childId === childId && x.month === month && x.status === 'ingediend')) await args.repo.setMonthStatus(childId, month, 'geen', args.user.email, stamp);
+  }
   results.sort((x, y) => (x.child || '').localeCompare(y.child || '', 'nl') || String(x.contractNumber).localeCompare(String(y.contractNumber)));
-  return { status: 200, jsonBody: { month, agencyId, results, noAgency } };
+  return { status: 200, jsonBody: { month, agencyId, results, noAgency, monthStatus: await monthStatusMap(args.repo) } };
 }
 
 // Invullen in Portabase: per gekozen registratie (contractnummer in Portabase) alle dagen van de maand gelijkmaken aan de app en opslaan,
@@ -370,6 +395,36 @@ async function fillPortabase(args) {
     }
   } catch (e) { portabaseFail(e); }
   return { status: 200, jsonBody: { month, agencyId, results } };
+}
+
+// Verzenden naar de ouder (onomkeerbaar; de ouder krijgt een e-mail en de registratie is daarna niet meer te wijzigen), zoals het
+// verzend-icoon en Doorgaan in Portabase. Alleen als de registratie vlak ervoor nog precies gelijk is aan de app. Daarna wordt in de lijst
+// gecontroleerd dat hij niet meer te wijzigen is, en krijgt het kind in die maand de status 'Uren ingediend' (tenzij al 'betaald').
+async function sendPortabase(args) {
+  const wanted = args.body && Array.isArray(args.body.contractNumbers) ? args.body.contractNumbers.filter((x) => typeof x === 'string').slice(0, MAX_PORTABASE_READS) : [];
+  if (!wanted.length) throw new HttpError(400, 'Kies welke registraties je wilt verzenden.');
+  const now = args.now || new Date();
+  const { month, agencyId, session, pairs } = await portabaseSetup({ ...args, now });
+  const results = [];
+  try {
+    for (const nr of wanted) {
+      const p = pairs.find((x) => x.a && x.r && !x.ambiguous && x.r.contractNumber === nr);
+      const row = { contractNumber: nr, child: p ? p.a.childObj.name : null, ok: false, message: '' };
+      results.push(row);
+      if (!p) { row.message = 'Niet gevonden of niet eenduidig gekoppeld (vergelijk opnieuw).'; continue; }
+      if (!p.r.editable) { row.message = 'Al verzonden in Portabase.'; continue; }
+      const reg = portabase.parseRegistration(await session.get(`/mijn-uren/urenregistraties/${p.r.id}/wijzigen`));
+      if (diffsOf(p.a.days, reg.days).length) { row.message = 'Niet verzonden: Portabase is niet gelijk aan de app. Vul eerst in.'; continue; }
+      await session.submitRegistration(p.r.id);
+      const after = portabase.parseRegistrationList(await session.get('/mijn-uren/urenregistraties')).find((x) => x.id === p.r.id);
+      if (after && after.editable) { row.message = 'Verzenden is niet gelukt: de registratie is in Portabase nog te wijzigen.'; continue; }
+      row.ok = true;
+      const cur = (await args.repo.listMonthStatuses()).find((x) => x.childId === p.a.childObj.id && x.month === month);
+      if (!cur || cur.status !== 'betaald') await args.repo.setMonthStatus(p.a.childObj.id, month, 'ingediend', args.user.email, now.toISOString());
+      row.message = 'Verzonden naar de ouder voor akkoord; status op Uren ingediend gezet.';
+    }
+  } catch (e) { portabaseFail(e); }
+  return { status: 200, jsonBody: { month, agencyId, results, monthStatus: await monthStatusMap(args.repo) } };
 }
 
 // Nieuwe organisaties moeten eerst een gastouderbureau kiezen (onboarding) voordat er kinderen bij kunnen. Bestaande organisaties zijn daarvan vrijgesteld.
@@ -786,4 +841,4 @@ async function deleteAccount({ user, repo, params }) {
   return { status: 204 };
 }
 
-module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin, testHoursLogin, comparePortabase, fillPortabase };
+module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin, testHoursLogin, comparePortabase, fillPortabase, sendPortabase };
