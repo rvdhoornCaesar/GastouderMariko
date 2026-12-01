@@ -5,6 +5,7 @@ const perm = require('./permissions');
 const P = require('./passwords');
 const { parsePlanning, runImport } = require('./import-planning');
 const hoursLogins = require('./hours-logins');
+const { presetName } = require('./names');
 
 // Platformbeheer: organisaties aanmaken en beheren. Wie platformbeheerder is ziet hier alleen organisaties (naam, aantallen), nooit de
 // gegevens erin: daarvoor moet je lid zijn. Verwijderen gaat in twee stappen: eerst "verwijderd" (leden raken direct hun toegang kwijt, de
@@ -121,7 +122,10 @@ async function addOrganisationManager({ user, repo, params, body, now = new Date
   requirePlatform(user);
   const o = await organisationOf(repo, params.id);
   if (o.status !== 'active') throw new HttpError(409, 'Deze organisatie is verwijderd. Zet hem eerst terug.');
-  return { status: 201, jsonBody: await addManager(repo, o, body && body.email, parseLogin(body && body.login), now) };
+  const name = v.parseDisplayName(body && body.name);
+  const out = await addManager(repo, o, body && body.email, parseLogin(body && body.login), now);
+  await presetName(repo, out.email, name);   // beginnaam; de persoon kan hem zelf aanpassen
+  return { status: 201, jsonBody: out };
 }
 
 async function deleteOrganisation({ user, repo, params, now = new Date() }) {

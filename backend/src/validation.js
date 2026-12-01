@@ -256,6 +256,14 @@ function parseAgencyName(v) {
   return n;
 }
 
+// Naam van een persoon (bij de eigen voorkeuren), zoals getoond bij "gezet door". Leeg = geen naam (dan het e-mailadres).
+function parseDisplayName(v) {
+  if (v === null || v === undefined) return '';
+  const n = String(v).replace(/\s+/g, ' ').trim();
+  if (n.length > 60 || /[\u0000-\u001f\u007f-\u009f<>@]/.test(n)) throw bad('Geef een naam van hoogstens 60 tekens (zonder < > of @).');
+  return n;
+}
+
 // Urensysteem van een gastouderbureau: waar de uren van de gastouder terecht moeten komen. Leeg = geen (uren insturen kan dan niet).
 const HOURS_SYSTEMS = { portabase: 'Portabase (KidsKonnect)' };
 function parseHoursSystem(v) {
@@ -347,4 +355,4 @@ function parseRole(v) {
   return r;
 }
 
-module.exports = { parseHoursUrl, parseHoursLogin, parseHoursSystem, HOURS_SYSTEMS, parseSickDay, parseOrgName, parseAgencyName, parseMonthStatus, MONTH_STATUSES, parseHolidaySettings, HOLIDAY_KEYS, HOLIDAYS_DEFAULT, parseAgencyIds, parseAgencyLinks, parseTypes, parseAgencyRates, CARE_TYPES, parseRole, parseAccountEmail, parseOwnChildren, parseVacations, parseStartDate, DEFAULT_OPENING, parseOpening, parseRates, parseUsers, parseChild, parseEntry, parseMonth, parseId, parseEntryId };
+module.exports = { parseDisplayName, parseHoursUrl, parseHoursLogin, parseHoursSystem, HOURS_SYSTEMS, parseSickDay, parseOrgName, parseAgencyName, parseMonthStatus, MONTH_STATUSES, parseHolidaySettings, HOLIDAY_KEYS, HOLIDAYS_DEFAULT, parseAgencyIds, parseAgencyLinks, parseTypes, parseAgencyRates, CARE_TYPES, parseRole, parseAccountEmail, parseOwnChildren, parseVacations, parseStartDate, DEFAULT_OPENING, parseOpening, parseRates, parseUsers, parseChild, parseEntry, parseMonth, parseId, parseEntryId };
