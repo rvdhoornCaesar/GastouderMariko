@@ -104,18 +104,24 @@ function monthOf(text) {
 const CONTRACT_NR = /\b(\d{4}\.\d{3,6})\b/;
 const pad = (t) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(t || '').trim()); return m ? `${m[1].padStart(2, '0')}:${m[2]}` : ''; };
 
-// Lijst op /mijn-uren/urenregistraties: per registratie het nummer, de maand, het contractnummer en of hij nog te wijzigen is
-// (alleen dan staat er een link naar .../wijzigen; na verzenden niet meer).
+// Lijst op /mijn-uren/urenregistraties: per registratie het nummer, de maand, het contractnummer, de naam van het kind (kolom
+// "Naam kind", om op naam te kunnen koppelen; wordt niet bewaard) en of hij nog te wijzigen is (alleen dan staat er een link naar
+// .../wijzigen; na verzenden niet meer).
 function parseRegistrationList(html) {
   const out = [];
-  for (const row of String(html).match(/<tr[\s>][\s\S]*?<\/tr>/gi) || []) {
+  for (const table of String(html).match(/<table[\s>][\s\S]*?<\/table>/gi) || [String(html)]) {
+  const heads = (table.match(/<th[\s>][\s\S]*?<\/th>/gi) || []).map(textOf);
+  let nameCol = heads.findIndex((t) => /naam kind/i.test(t));
+  if (nameCol < 0) nameCol = heads.findIndex((t) => /^kind$/i.test(t));
+  for (const row of table.match(/<tr[\s>][\s\S]*?<\/tr>/gi) || []) {
     const id = (/\/mijn-uren\/urenregistraties\/(\d+)(?=["\/])/.exec(row) || [])[1];
     if (!id) continue;
     const cells = (row.match(/<td[\s\S]*?<\/td>/gi) || []).map(textOf);
     const month = cells.map(monthOf).find(Boolean) || null;
     const nr = cells.map((c) => (CONTRACT_NR.exec(c) || [])[1]).find(Boolean) || null;
     if (!month || !nr) continue;
-    out.push({ id, month, contractNumber: nr, editable: new RegExp(`/urenregistraties/${id}/wijzigen`).test(row) });
+    out.push({ id, month, contractNumber: nr, childName: nameCol >= 0 && cells[nameCol] ? cells[nameCol] : '', editable: new RegExp(`/urenregistraties/${id}/wijzigen`).test(row) });
+  }
   }
   return out;
 }
@@ -137,4 +143,16 @@ function parseRegistration(html) {
   return { contractNumber: (CONTRACT_NR.exec(label('Contractnummer')) || [])[1] || null, status: label('Status'), days: out };
 }
 
-module.exports = { login, openSession, parseRegistrationList, parseRegistration, monthOf, PortabaseError };
+// Namen vergelijken: hoofdletters, accenten en leestekens tellen niet mee.
+const normName = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z\s'-]/g, ' ').replace(/\s+/g, ' ').trim();
+// Is de naam in Portabase dit kind? Gelijke volledige naam; of voornaam vooraan en achternaam achteraan (Portabase noemt soms ook
+// tweede voornamen); zonder achternaam in de app: alleen de eerste voornaam.
+function sameChild(child, pbName) {
+  const p = normName(pbName), full = normName(child.name), f = normName(child.firstName), l = normName(child.lastName);
+  if (!p) return false;
+  if (full && p === full) return true;
+  if (f && l) return (p === `${f} ${l}`) || (p.startsWith(`${f} `) && p.endsWith(` ${l}`));
+  return !!f && p.split(' ')[0] === f.split(' ')[0];
+}
+
+module.exports = { sameChild, normName, login, openSession, parseRegistrationList, parseRegistration, monthOf, PortabaseError };

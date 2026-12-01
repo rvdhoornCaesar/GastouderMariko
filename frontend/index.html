@@ -353,7 +353,7 @@
     </div>
     <div class="card noprint" id="pbCard" hidden>
       <h2>Vergelijken met Portabase</h2>
-      <p class="hint">Legt de geschreven uren van deze maand naast wat er in Portabase staat, per contractnummer. Dit leest alleen: er wordt niets in Portabase ingevuld, gewijzigd of verzonden. Contracten worden gekoppeld op contractnummer (zoals 2025.00051): vul dat bij Kinderen in zoals het in Portabase staat.</p>
+      <p class="hint">Legt de geschreven uren van deze maand naast wat er in Portabase staat, per kind. Dit leest alleen: er wordt niets in Portabase ingevuld, gewijzigd of verzonden. De app zoekt de registratie op contractnummer (zoals 2025.00051) en anders op de naam van het kind. Passen er bij een naam meer registraties (bijvoorbeeld twee contracten), vul dan bij Kinderen het contractnummer in zoals het in Portabase staat.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select id="pbAgency" style="width:auto" hidden aria-label="Gastouderbureau"></select><button class="btn secondary" type="button" id="pbGo">Vergelijken</button></div>
       <div id="pbResult" style="margin-top:10px"></div>
       <div class="err" id="pbErr"></div>
@@ -1306,7 +1306,8 @@
   let monthSeq = 0;
   // Vergelijken met Portabase: alleen voor beheerders, bij bureaus met Portabase, een URL en opgeslagen inloggegevens.
   const PB_STATUS = { gelijk: ['ok', '✓ Gelijk'], verschil: ['err', 'Verschilt'], ontbreekt: ['err', 'Nog geen registratie in Portabase'],
-    verzonden: ['sub', 'Al verzonden in Portabase (niet vergeleken)'], 'alleen-portabase': ['sub', 'Staat alleen in Portabase (dit contractnummer staat in de app niet bij dit bureau)'], overgeslagen: ['sub', 'Overgeslagen (te veel registraties)'] };
+    verzonden: ['sub', 'Al verzonden in Portabase (niet vergeleken)'], 'alleen-portabase': ['sub', 'Staat alleen in Portabase (geen kind in de app met dit contractnummer of deze naam bij dit bureau)'],
+    twijfel: ['err', 'Meer registraties passen bij deze naam; vul het contractnummer in bij Kinderen'], overgeslagen: ['sub', 'Overgeslagen (te veel registraties)'] };
   let pbLast = null;
   const pbAgencies = () => (state.settings.agencies || []).filter((a) => a.hoursSystem === 'portabase' && a.hoursUrl && (state.settings.hoursLogins || []).some((l) => l.agencyId === a.id));
   function renderPb() {
@@ -1322,9 +1323,8 @@
     const h = (n) => (n === null ? '—' : n.toFixed(2).replace('.', ','));
     $('pbResult').innerHTML = (r.results.length ? `<table><tr><th>Contract</th><th>Kind</th><th class="num">App</th><th class="num">Portabase</th><th>Uitkomst</th></tr>${r.results.map((x) => {
       const [cls, label] = PB_STATUS[x.status] || ['sub', x.status];
-      return `<tr><td>${esc(x.contractNumber)}</td><td>${esc(x.child || '—')}</td><td class="num">${h(x.status === 'alleen-portabase' ? null : x.appHours)}</td><td class="num">${h(x.portabaseHours)}</td><td><span class="${cls}">${label}</span>${x.diffs.length ? `<details><summary>${x.diffs.length} ${x.diffs.length === 1 ? 'dag' : 'dagen'} anders</summary>${x.diffs.map((d) => `<div class="sub">${nlDate(d.date)}: app ${blocks(d.app)} · Portabase ${blocks(d.portabase)}</div>`).join('')}</details>` : ''}</td></tr>`;
+      return `<tr><td>${esc(x.contractNumber || '—')}</td><td>${esc(x.child || '—')}</td><td class="num">${h(x.appHours)}</td><td class="num">${h(x.portabaseHours)}</td><td><span class="${cls}">${label}</span>${x.matchedBy === 'naam' ? `<div class="sub">Gekoppeld op naam${x.appContractNumber && x.appContractNumber !== x.contractNumber ? ` (in de app staat contractnummer ${esc(x.appContractNumber)})` : ''}</div>` : ''}${x.candidates && x.candidates.length ? `<div class="sub">Mogelijk: ${esc(x.candidates.join(', '))}</div>` : ''}${x.diffs.length ? `<details><summary>${x.diffs.length} ${x.diffs.length === 1 ? 'dag' : 'dagen'} anders</summary>${x.diffs.map((d) => `<div class="sub">${nlDate(d.date)}: app ${blocks(d.app)} · Portabase ${blocks(d.portabase)}</div>`).join('')}</details>` : ''}</td></tr>`;
     }).join('')}</table>` : '<div class="empty">Geen contracten bij dit bureau in deze maand, en niets in Portabase.</div>')
-      + (r.noNumber.length ? `<div class="warn" style="margin-top:8px">Zonder contractnummer (niet te vergelijken): ${esc(r.noNumber.join(', '))}. Vul het nummer in bij Kinderen.</div>` : '')
       + `<div class="sub" style="margin-top:6px">Vergeleken om ${new Date(r.at).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })}.</div>`;
   }
   $('pbAgency').addEventListener('change', renderPb);

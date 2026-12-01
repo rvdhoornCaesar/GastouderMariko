@@ -204,8 +204,9 @@ async function testHoursLogin({ user, repo, body, env, now = new Date(), fetchIm
 }
 
 // Vergelijken met Portabase (alleen lezen): logt in met de opgeslagen gegevens, zoekt per contractnummer de registratie van die maand op
-// en legt de dagen en tijden naast de geschreven uren in de app. Er wordt niets in Portabase veranderd. Contracten worden gekoppeld op
-// contractnummer (zoals in Portabase, bijvoorbeeld 2025.00051). Uit Portabase komen alleen contractnummers, datums en tijden mee.
+// en legt de dagen en tijden naast de geschreven uren in de app. Er wordt niets in Portabase veranderd. Koppelen gaat op contractnummer
+// (zoals in Portabase, bijvoorbeeld 2025.00051) en anders op de naam van het kind, alleen als precies één registratie past. Namen uit
+// Portabase worden alleen getoond, niet bewaard.
 const MAX_PORTABASE_READS = 25;
 const blockKey = (b) => `${b.start}-${b.end}`;
 const hoursOf = (days) => Object.values(days).flat().reduce((t, b) => t + (toMinutes(b.end) - toMinutes(b.start)) / 60, 0);
@@ -224,20 +225,20 @@ async function comparePortabase({ user, repo, body, env, now = new Date(), fetch
   let password;
   try { password = hoursLogins.unseal(login.password, agencyId, env); } catch { throw new HttpError(400, 'Het opgeslagen wachtwoord kan niet worden gelezen. Vul het wachtwoord opnieuw in bij Instellingen.'); }
 
-  // De app: contracten bij dit bureau die in deze maand lopen, met hun geschreven uren, gegroepeerd op contractnummer.
+  // De app: contracten bij dit bureau die in deze maand lopen, met hun geschreven uren. Contracten met hetzelfde contractnummer (of zonder
+  // nummer, van hetzelfde kind) horen bij één registratie in Portabase.
   const first = `${month}-01`, last = `${month}-31`;
   const startDate = await repo.getStartDate();
   const children = await repo.listChildren();
   const entries = (await repo.listEntriesOfMonth(month)).filter((e) => !startDate || e.date >= startDate);
-  const app = new Map(), noNumber = [];
+  const app = new Map();
   for (const c of children) for (const k of c.contracts) {
     if (k.agencyId !== agencyId || (k.start && k.start > last) || (k.end && k.end < first)) continue;
-    const mine = entries.filter((e) => e.contractId === k.id);
     const nr = String(k.number || '').trim();
-    if (!nr) { if (mine.length) noNumber.push(c.name); continue; }
-    const cur = app.get(nr) || { contractNumber: nr, child: c.name, days: {} };
-    for (const e of mine) (cur.days[e.date] ||= []).push({ start: e.start, end: e.end });
-    app.set(nr, cur);
+    const key = nr ? `nr:${nr}` : `kind:${c.id}`;
+    const cur = app.get(key) || { contractNumber: nr, childObj: c, days: {} };
+    for (const e of entries) if (e.contractId === k.id) (cur.days[e.date] ||= []).push({ start: e.start, end: e.end });
+    app.set(key, cur);
   }
 
   // Portabase: inloggen, de lijst met registraties lezen en per contractnummer de registratie van deze maand openen.
@@ -252,13 +253,26 @@ async function comparePortabase({ user, repo, body, env, now = new Date(), fetch
   const results = [];
   try {
     const regs = portabase.parseRegistrationList(await session.get('/mijn-uren/urenregistraties')).filter((r) => r.month === month);
-    const byNr = new Map(regs.map((r) => [r.contractNumber, r]));
-    const numbers = [...new Set([...app.keys(), ...byNr.keys()])].sort();
+    // Koppelen: eerst op contractnummer; lukt dat niet, dan op de naam van het kind (alleen als precies één registratie past).
+    const free = new Set(regs);
+    const pairs = [];
+    for (const a of app.values()) {
+      const r = a.contractNumber && regs.find((x) => x.contractNumber === a.contractNumber && free.has(x));
+      if (r) { free.delete(r); pairs.push({ a, r, by: 'nummer' }); } else pairs.push({ a, r: null });
+    }
+    for (const p of pairs.filter((x) => !x.r)) {
+      const cands = [...free].filter((x) => portabase.sameChild(p.a.childObj, x.childName));
+      if (cands.length === 1) { free.delete(cands[0]); p.r = cands[0]; p.by = 'naam'; } else if (cands.length > 1) p.ambiguous = cands;
+    }
+    const doubtful = new Set(pairs.flatMap((x) => x.ambiguous || []));   // staan al als 'mogelijk' bij een twijfelgeval
+    for (const r of free) if (!doubtful.has(r)) pairs.push({ a: null, r });
     let reads = 0;
-    for (const nr of numbers) {
-      const a = app.get(nr), r = byNr.get(nr), appDays = a ? a.days : {};
-      const row = { contractNumber: nr, child: a ? a.child : null, appHours: hoursOf(appDays), portabaseHours: null, status: '', diffs: [] };
+    for (const { a, r, by, ambiguous } of pairs) {
+      const appDays = a ? a.days : {};
+      const row = { contractNumber: r ? r.contractNumber : a.contractNumber || null, appContractNumber: a ? a.contractNumber || null : null, matchedBy: by || null,
+        child: a ? a.childObj.name : (r.childName || null), appHours: a ? hoursOf(appDays) : null, portabaseHours: null, status: '', diffs: [], candidates: (ambiguous || []).map((x) => x.contractNumber) };
       if (!a) row.status = 'alleen-portabase';
+      else if (ambiguous) row.status = 'twijfel';
       else if (!r) row.status = 'ontbreekt';
       else if (!r.editable) row.status = 'verzonden';
       else if (++reads > MAX_PORTABASE_READS) row.status = 'overgeslagen';
@@ -273,11 +287,12 @@ async function comparePortabase({ user, repo, body, env, now = new Date(), fetch
       }
       results.push(row);
     }
+    results.sort((x, y) => (x.child || '').localeCompare(y.child || '', 'nl') || String(x.contractNumber).localeCompare(String(y.contractNumber)));
   } catch (e) {
     if (!(e instanceof portabase.PortabaseError)) throw e;
     throw new HttpError(502, e.message);
   }
-  return { status: 200, jsonBody: { month, agencyId, results, noNumber } };
+  return { status: 200, jsonBody: { month, agencyId, results } };
 }
 
 // Nieuwe organisaties moeten eerst een gastouderbureau kiezen (onboarding) voordat er kinderen bij kunnen. Bestaande organisaties zijn daarvan vrijgesteld.
