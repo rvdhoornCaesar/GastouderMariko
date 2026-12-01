@@ -1106,10 +1106,14 @@ test('vergelijken met Portabase: op contractnummer en anders op naam; gelijk, ve
   const mk = async (firstName, lastName, number) => (await call(h.createChild, { body: { firstName, lastName, contracts: [KN(number)] } })).jsonBody;
   const a = await mk('Anna', 'Appel', '2027.00001'), b = await mk('Bram', 'Boom', '2027.00002'), c = await mk('Cas', 'Cor', '2027.00003');
   const d = await mk('Dirk', 'Dam', '2027.00004'), e = await mk('Eva', 'Eik', ''), f = await mk('Fien', 'Vos', '2027.00077'), g = await mk('Gijs', 'Gans', '');
+  // zonder gastouderbureau (zoals na de Excel-import): Iris past op naam bij Portabase, Karel past nergens bij en wordt weggelaten
+  const noAg = async (firstName, lastName) => (await call(h.createChild, { body: { firstName, lastName, contracts: [K({ start: '2027-01-01', end: '2027-12-31' })] } })).jsonBody;
+  const iris = await noAg('Iris', 'IJs'), karel = await noAg('Karel', 'Kers');
   const add = (child, date, start, end) => call(h.createEntry, { body: { date, contractId: child.contracts[0].id, start, end } });
   await add(a, '2027-03-02', '09:00', '17:00'); await add(a, '2027-03-03', '07:30', '08:30'); await add(a, '2027-03-03', '15:00', '18:00');
   await add(b, '2027-03-02', '08:00', '12:00'); await add(b, '2027-03-04', '08:00', '12:00');
   await add(c, '2027-03-05', '08:00', '12:00'); await add(e, '2027-03-05', '08:00', '12:00'); await add(f, '2027-03-08', '13:00', '17:00');
+  await add(karel, '2027-03-05', '08:00', '12:00');
   await add(a, '2027-04-01', '08:00', '12:00');   // andere maand telt niet mee
   // nagebootste Portabase met verzonnen registraties voor maart 2027
   const reg = (days) => `<span><label>Contractnummer</label><span>x</span></span><form><registration-editor :days="${JSON.stringify(days).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></registration-editor></form>`;
@@ -1120,7 +1124,7 @@ test('vergelijken met Portabase: op contractnummer en anders op naam; gelijk, ve
       ${row('mrt 2027', '2027.00001', 'Anna Appel', 101)}${row('mrt 2027', '2027.00002', 'Bram Boom', 102)}${row('mrt 2027', '2027.00004', 'Dirk Dam', 104, false)}
       ${row('mrt 2027', '2027.00005', 'Eva Maria Eik', 105)}${row('mrt 2027', '2027.00006', 'Fien Vos', 106)}
       ${row('mrt 2027', '2027.00007', 'Gijs Gans', 107)}${row('mrt 2027', '2027.00008', 'Gijs Gans', 108)}
-      ${row('mrt 2027', '2027.00009', 'Iris IJs', 109)}${row('feb 2027', '2027.00003', 'Cas Cor', 99)}
+      ${row('mrt 2027', '2027.00009', 'Iris IJs', 109, false)}${row('feb 2027', '2027.00003', 'Cas Cor', 99)}
     </tbody></table>`,
     '/mijn-uren/urenregistraties/toevoegen': `<form method="POST" action="https://vergelijk.opvanguren.nl/mijn-uren/urenregistraties"><input name="_token" type="hidden" value="t2"><create-registration-form :contracts="${JSON.stringify([{ id: 503, start_date: '2026-12-31T23:00:00.000000Z', end_date: '2027-12-30T23:00:00.000000Z', description: '2027.00003 - Cas Cor' }]).replace(/"/g, '&quot;')}"></create-registration-form></form>`,
     '/mijn-uren/urenregistraties/101/wijzigen': reg({ '2027-03-01': day(), '2027-03-02': day(['09:00', '17:00']), '2027-03-03': day(['15:00', '18:00'], ['7:30', '8:30']) }),
@@ -1148,7 +1152,8 @@ test('vergelijken met Portabase: op contractnummer en anders op naam; gelijk, ve
   assert.deepEqual(r.results.map((x) => [x.child, x.contractNumber, x.status, x.matchedBy]), [
     ['Anna Appel', '2027.00001', 'gelijk', 'nummer'], ['Bram Boom', '2027.00002', 'verschil', 'nummer'], ['Cas Cor', '2027.00003', 'ontbreekt', null],
     ['Dirk Dam', '2027.00004', 'verzonden', 'nummer'], ['Eva Eik', '2027.00005', 'gelijk', 'naam'], ['Fien Vos', '2027.00006', 'gelijk', 'naam'],
-    ['Gijs Gans', null, 'twijfel', null], ['Iris IJs', '2027.00009', 'alleen-portabase', null]]);
+    ['Gijs Gans', null, 'twijfel', null], ['Iris IJs', '2027.00009', 'verzonden', 'naam']]);
+  assert.equal(by['Iris IJs'].noAgency, true); assert.equal(by['Anna Appel'].noAgency, false);
   assert.equal(by['Anna Appel'].appHours, 12); assert.equal(by['Anna Appel'].portabaseHours, 12);
   assert.deepEqual(by['Bram Boom'].diffs, [
     { date: '2027-03-02', app: ['08:00-12:00'], portabase: ['08:00-12:30'] },
@@ -1156,7 +1161,6 @@ test('vergelijken met Portabase: op contractnummer en anders op naam; gelijk, ve
     { date: '2027-03-06', app: [], portabase: ['08:00-09:00'] }]);
   assert.equal(by['Fien Vos'].appContractNumber, '2027.00077');   // nummer in de app wijkt af, gekoppeld op naam
   assert.deepEqual(by['Gijs Gans'].candidates, ['2027.00007', '2027.00008']);
-  assert.equal(by['Iris IJs'].appHours, null);
   assert.equal(by['Cas Cor'].creatable, true);   // het contract staat in Portabase: de app kan de registratie aanmaken
   assert.deepEqual(by['Cas Cor'].diffs, [{ date: '2027-03-05', app: ['08:00-12:00'], portabase: [] }]);
   // alleen lezen: na het inloggen uitsluitend GET-verzoeken, en nooit naar verzenden
@@ -1167,7 +1171,7 @@ test('vergelijken met Portabase: op contractnummer en anders op naam; gelijk, ve
   const wrong = async (url, init = {}) => { const u = new URL(url); if (u.pathname === '/login' && init.method === 'POST') return new Response('', { status: 302, headers: { location: `${u.origin}/login` } }); return fake(url, init); };
   await assert.rejects(cmp({ fetchImpl: wrong }), (x) => x.status === 502 && /Inloggen mislukt/.test(x.message));
   await assert.rejects(cmp(), (x) => x.status === 400 && /vorige keer/.test(x.message));
-  for (const ch of [a, b, c, d, e, f, g]) await call(h.deleteChild, { params: { id: ch.id } });
+  for (const ch of [a, b, c, d, e, f, g, iris, karel]) await call(h.deleteChild, { params: { id: ch.id } });
   await h.putHoursLogin({ user: fixedUser, repo, env: kenv, body: { agencyId: id, remove: true } });
   await repo.setAgencyLinks(linksBefore);
 });
