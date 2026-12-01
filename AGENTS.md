@@ -23,11 +23,11 @@ Gastouder Uren is een web-app waarin een gastouder haar uren registreert; de eig
 - Opslag: Azure Table Storage. De gegevens van een administratie (organisatie) staan onder haar eigen PartitionKey in `children`, `entries` en `settings`; ga altijd via `repo.forInstance(id)`.
 - Back-ups: `backend/scripts/backup*.js`, workflow `.github/workflows/backup.yml` (nachtelijk, herstel per administratie).
 
-## Openstaand (stand 30 november 2026)
+## Openstaand (stand 1 december 2026)
 - **Nachtelijke back-up faalt bij `azure/login`** (`ValueError: Unable to g…` van de Azure CLI), waarschijnlijk door een ongeldige `AZURE_TENANT_ID` in de GitHub-environment `production-backup`. Controleer de drie secrets en de federated credential (`environment:production-backup`). Er is nog geen handmatige test voor die environment.
 - **Overlappende Bibaloe-aansluiting** in de productiegegevens: de gebruiker moet die zelf corrigeren bij Instellingen.
 - **Regel maximaal 2 gastouderbureaus:** de ingangsdatum (vermoedelijk 1 juli 2026) is niet geverifieerd in het Staatsblad.
 - **Collega-gastouder onboarden** via Admin → Organisaties.
-- **Portabase / KidsKonnect-koppeling:** er is geen API gevonden; een partnerformulier is door de gebruiker ingestuurd.
+- **Portabase / KidsKonnect-koppeling:** gebouwd zonder API, via de webpagina's (`backend/src/portabase.js`, README *Urensysteem*, *Vergelijken*, *Invullen* en *Verzenden*): per bureau een urensysteem met URL (Admin), versleutelde inloggegevens (Instellingen), en bij Overzicht vergelijken, invullen (met aanmaken) en verzenden, plus de maandstatus. Getest door de gebruiker tegen Bibaloe (opvanguren.nl). Nog niet in het echt gezien: hoe een **afgekeurde** registratie eruitziet (aanname: *Afgekeurd* bij Status); vraag bij de eerste keer om de paginabron (Ctrl+U). Wijzigt Portabase zijn pagina's, dan breekt de koppeling: vraag de gebruiker om de paginabron, niet om *Opslaan als* (Vue vult de gegevens pas in de browser in). Een partnerformulier voor een echte API is door de gebruiker ingestuurd.
 - **Herstel in de tijd:** nachtelijke back-ups en herstel per administratie zijn klaar (nauwkeurig tot de dag). Een wijzigingslog voor herstel op de minuut is nog niet gebouwd.
-- **Ideeën, niet gevraagd:** afdruk of controle tegen Portabase, kind afwezig melden, jaaroverzicht voor de belasting, privacy-export per kind.
+- **Ideeën, niet gevraagd:** *Alles verzenden* in één keer, 0-uren registraties (Portabase vraagt die ook bij een lopend contract zonder opvang), kind afwezig melden, jaaroverzicht voor de belasting, privacy-export per kind.
