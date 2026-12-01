@@ -94,7 +94,21 @@ async function openSession({ baseUrl, username, password, fetchImpl = fetch }) {
     if (r.status === 419) throw new PortabaseError('unexpected', 'Portabase weigerde het opslaan (sessie verlopen). Probeer het opnieuw.');
     return { status: r.status, location: r.headers.get('location') || '' };
   }
-  return { landing: to.pathname, get, send };
+  // Verzenden naar de ouder (onomkeerbaar): alleen voor precies /mijn-uren/urenregistraties/<nr>/verzenden, met de CSRF-code van de
+  // bevestigingspagina, zoals Doorgaan in Portabase. Losgehouden van send, dat verzenden altijd weigert.
+  async function submitRegistration(id) {
+    if (!/^\d+$/.test(String(id))) throw new PortabaseError('unexpected', 'Ongeldige registratie.');
+    const path = `/mijn-uren/urenregistraties/${id}/verzenden`;
+    const html = await get(path);
+    const form = /<form\b[^>]*action="([^"]*)"[^>]*>([\s\S]*?)<\/form>/i.exec(html);
+    const action = form && sameOrigin(unescapeHtml(form[1]));
+    const token = form && ((/<input\b(?=[^>]*name="_token")[^>]*value="([^"]*)"/i.exec(form[2]) || [])[1]);
+    if (!action || action.pathname !== path || !token) throw new PortabaseError('unexpected', 'De bevestigingspagina voor verzenden ziet er anders uit dan verwacht; er is niets verzonden.');
+    const r = await go(action.href, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base.origin, referer: action.href }, body: new URLSearchParams({ _token: unescapeHtml(token) }).toString() });
+    if (r.status === 419) throw new PortabaseError('unexpected', 'Portabase weigerde het verzenden (sessie verlopen). Probeer het opnieuw.');
+    return { status: r.status, location: r.headers.get('location') || '' };
+  }
+  return { landing: to.pathname, get, send, submitRegistration };
 }
 
 // Alleen inloggen en vertellen of het lukt (Verbinding testen).

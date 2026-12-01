@@ -353,7 +353,7 @@
     </div>
     <div class="card noprint" id="pbCard" hidden>
       <h2>Vergelijken met Portabase</h2>
-      <p class="hint">Legt de geschreven uren van deze maand naast wat er in Portabase staat, per kind. Vergelijken leest alleen. Met <em>Invullen</em> maakt de app een registratie in Portabase gelijk aan de app en slaat hem op (bestaat de registratie nog niet, dan maakt de app hem eerst aan); verzenden naar de ouders doe je daarna zelf in Portabase. De app zoekt de registratie op contractnummer (zoals 2025.00051) en anders op de naam van het kind. Passen er bij een naam meer registraties (bijvoorbeeld twee contracten), vul dan bij Kinderen het contractnummer in zoals het in Portabase staat.</p>
+      <p class="hint">Legt de geschreven uren van deze maand naast wat er in Portabase staat, per kind. Vergelijken leest alleen. Met <em>Invullen</em> maakt de app een registratie in Portabase gelijk aan de app en slaat hem op (bestaat de registratie nog niet, dan maakt de app hem eerst aan). Staat alles goed, dan stuurt <em>Verzenden</em> de registratie naar de ouder voor akkoord en zet de status hier op <em>Uren ingediend</em>. De app zoekt de registratie op contractnummer (zoals 2025.00051) en anders op de naam van het kind. Passen er bij een naam meer registraties (bijvoorbeeld twee contracten), vul dan bij Kinderen het contractnummer in zoals het in Portabase staat.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select id="pbAgency" style="width:auto" hidden aria-label="Gastouderbureau"></select><button class="btn secondary" type="button" id="pbGo">Vergelijken</button></div>
       <div id="pbResult" style="margin-top:10px"></div>
       <div class="err" id="pbErr"></div>
@@ -1306,7 +1306,7 @@
   let monthSeq = 0;
   // Vergelijken met Portabase: alleen voor beheerders, bij bureaus met Portabase, een URL en opgeslagen inloggegevens.
   const PB_STATUS = { gelijk: ['ok', '✓ Gelijk'], verschil: ['err', 'Verschilt'], ontbreekt: ['err', 'Nog geen registratie in Portabase'],
-    verzonden: ['sub', 'Al verzonden in Portabase (niet vergeleken)'], 'alleen-portabase': ['sub', 'Staat alleen in Portabase (geen kind in de app met dit contractnummer of deze naam bij dit bureau)'],
+    verzonden: ['sub', 'Al verzonden in Portabase (niet vergeleken)'], verwerkt: ['sub', 'Al verwerkt in Portabase (goedgekeurd door de ouder)'], 'alleen-portabase': ['sub', 'Staat alleen in Portabase (geen kind in de app met dit contractnummer of deze naam bij dit bureau)'],
     twijfel: ['err', 'Meer registraties passen bij deze naam; vul het contractnummer in bij Kinderen'], overgeslagen: ['sub', 'Overgeslagen (te veel registraties)'] };
   let pbLast = null;
   // Te vullen: verschilt (en nog te wijzigen), of nog geen registratie terwijl het contract in Portabase wel gevonden is (dan eerst aanmaken).
@@ -1324,11 +1324,13 @@
     const blocks = (l) => (l.length ? l.map((x) => x.replace('-', '–')).join(', ') : '—');
     const h = (n) => (n === null ? '—' : n.toFixed(2).replace('.', ','));
     const todo = r.results.filter(pbFillable);
-    $('pbResult').innerHTML = (todo.length > 1 ? `<div style="margin-bottom:8px"><button class="btn small" type="button" data-pbfill="*">Alles invullen (${todo.length})</button></div>` : '') + (r.results.length ? `<table><tr><th>Contract</th><th>Kind</th><th class="num">App</th><th class="num">Portabase</th><th>Uitkomst</th></tr>${r.results.map((x) => {
+    const agName = (state.settings.agencies || []).find((a) => a.id === r.agencyId);
+    const noAg = (r.noAgency || []).length ? `<div class="warn" style="margin-bottom:8px"><strong>Niet vergeleken:</strong> bij het contract van ${esc(r.noAgency.join(', '))} is geen gastouderbureau gekozen, dus de app weet niet in welk urensysteem ${r.noAgency.length === 1 ? 'dat kind hoort' : 'die kinderen horen'}. Kies het bureau bij Kinderen (contract bewerken)${agName ? `, bijvoorbeeld ${esc(agName.name)} als ${r.noAgency.length === 1 ? 'het daar' : 'ze daar'} bij ${r.noAgency.length === 1 ? 'hoort' : 'horen'}` : ''}, en vergelijk opnieuw.</div>` : '';
+    $('pbResult').innerHTML = noAg + (todo.length > 1 ? `<div style="margin-bottom:8px"><button class="btn small" type="button" data-pbfill="*">Alles invullen (${todo.length})</button></div>` : '') + (r.results.length ? `<table><tr><th>Contract</th><th>Kind</th><th class="num">App</th><th class="num">Portabase</th><th>Uitkomst</th></tr>${r.results.map((x) => {
       const [cls, label] = PB_STATUS[x.status] || ['sub', x.status];
       const fillable = pbFillable(x);
-      const done = r.fill && r.fill.find((f) => f.contractNumber === x.contractNumber);
-      return `<tr><td>${esc(x.contractNumber || '—')}</td><td>${esc(x.child || '—')}</td><td class="num">${h(x.appHours)}</td><td class="num">${h(x.portabaseHours)}</td><td><span class="${cls}">${label}</span>${fillable ? ` <button class="btn secondary small" type="button" data-pbfill="${esc(x.contractNumber)}">${x.status === 'ontbreekt' ? 'Aanmaken en invullen' : 'Invullen'}</button>` : ''}${x.status === 'ontbreekt' && !x.creatable ? '<div class="sub">Geen lopend contract voor dit kind gevonden in Portabase (op contractnummer of naam); maak de registratie zelf aan in Portabase.</div>' : ''}${done ? `<div class="${done.ok ? 'ok' : 'err'}">${esc(done.message)}</div>` : ''}${x.matchedBy === 'naam' ? `<div class="sub">Gekoppeld op naam${x.appContractNumber && x.appContractNumber !== x.contractNumber ? ` (in de app staat contractnummer ${esc(x.appContractNumber)})` : ''}</div>` : ''}${x.candidates && x.candidates.length ? `<div class="sub">Mogelijk: ${esc(x.candidates.join(', '))}</div>` : ''}${x.diffs.length ? `<details><summary>${x.diffs.length} ${x.diffs.length === 1 ? 'dag' : 'dagen'} anders</summary>${x.diffs.map((d) => `<div class="sub">${nlDate(d.date)}: app ${blocks(d.app)} · Portabase ${blocks(d.portabase)}</div>`).join('')}</details>` : ''}</td></tr>`;
+      const done = r.fill && r.fill.find((f) => f.contractNumber === x.contractNumber) || r.sent && r.sent.find((f) => f.contractNumber === x.contractNumber);
+      return `<tr><td>${esc(x.contractNumber || '—')}</td><td>${esc(x.child || '—')}</td><td class="num">${h(x.appHours)}</td><td class="num">${h(x.portabaseHours)}</td><td><span class="${cls}">${label}</span>${fillable ? ` <button class="btn secondary small" type="button" data-pbfill="${esc(x.contractNumber)}">Invullen</button>` : ''}${x.status === 'gelijk' && x.editable ? ` <button class="btn secondary small" type="button" data-pbsend="${esc(x.contractNumber)}">Verzenden</button>` : ''}${x.status === 'ontbreekt' && !x.creatable ? '<div class="sub">Geen lopend contract voor dit kind gevonden in Portabase (op contractnummer of naam); maak de registratie zelf aan in Portabase.</div>' : ''}${done ? `<div class="${done.ok ? 'ok' : 'err'}">${esc(done.message)}</div>` : ''}${x.rejected ? `<div class="err">Afgekeurd door de ouder${x.portabaseStatus ? ` (${esc(x.portabaseStatus)})` : ''}: bekijk de toelichting in Portabase, pas de uren aan, vul in en verzend opnieuw.</div>` : ''}${x.matchedBy === 'naam' ? `<div class="sub">Gekoppeld op naam${x.appContractNumber && x.appContractNumber !== x.contractNumber ? ` (in de app staat contractnummer ${esc(x.appContractNumber)})` : ''}</div>` : ''}${x.candidates && x.candidates.length ? `<div class="sub">Mogelijk: ${esc(x.candidates.join(', '))}</div>` : ''}${x.diffs.length ? `<details><summary>${x.diffs.length} ${x.diffs.length === 1 ? 'dag' : 'dagen'} anders</summary>${x.diffs.map((d) => `<div class="sub">${nlDate(d.date)}: app ${blocks(d.app)} · Portabase ${blocks(d.portabase)}</div>`).join('')}</details>` : ''}</td></tr>`;
     }).join('')}</table>` : '<div class="empty">Geen contracten bij dit bureau in deze maand, en niets in Portabase.</div>')
       + `<div class="sub" style="margin-top:6px">Vergeleken om ${new Date(r.at).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })}.</div>`;
   }
@@ -1336,21 +1338,37 @@
   async function pbCompare(fill) {
     const btn = $('pbGo'), month = $('month').value, agencyId = $('pbAgency').value;
     btn.disabled = true; btn.textContent = 'Bezig met vergelijken…'; $('pbErr').textContent = '';
-    try { pbLast = { ...(await api('POST', 'portabase/compare', { agencyId, month })), at: new Date().toISOString(), fill }; }
-    catch (e) { if (!e.noAccess) $('pbErr').textContent = e.message; }
+    try {
+      pbLast = { ...(await api('POST', 'portabase/compare', { agencyId, month })), at: new Date().toISOString(), fill };
+      if (pbLast.monthStatus) { state.settings.monthStatus = pbLast.monthStatus; render(); }   // status per kind (ingediend, of terug na afkeuren)
+    } catch (e) { if (!e.noAccess) $('pbErr').textContent = e.message; }
     btn.disabled = false; btn.textContent = 'Vergelijken';
     renderPb();
   }
   $('pbGo').addEventListener('click', () => pbCompare());
   // Invullen in Portabase: maakt de registratie gelijk aan de app en slaat op (niet verzenden). Eerst bevestigen, daarna opnieuw vergelijken.
   $('pbResult').addEventListener('click', async (ev) => {
+    const sendKey = ev.target.dataset.pbsend;
+    if (sendKey && pbLast) {   // verzenden naar de ouder: onomkeerbaar, dus altijd bevestigen
+      const x = pbLast.results.find((y) => y.contractNumber === sendKey);
+      if (!x || !confirm(`De urenregistratie van ${x.child} over ${monthName0(pbLast.month)} (${String(x.portabaseHours.toFixed(2)).replace('.', ',')} uur) naar de ouder verzenden voor akkoord?\n\nDe ouder krijgt een e-mail en daarna kun je de registratie in Portabase niet meer wijzigen.`)) return;
+      $('pbResult').querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      ev.target.textContent = 'Bezig met verzenden…'; $('pbErr').textContent = '';
+      let res;
+      try { res = await api('POST', 'portabase/send', { agencyId: pbLast.agencyId, month: pbLast.month, contractNumbers: [sendKey] }); }
+      catch (e) { if (!e.noAccess) $('pbErr').textContent = e.message; renderPb(); return; }
+      state.settings.monthStatus = res.monthStatus;
+      await pbCompare(null);
+      pbLast.sent = res.results; renderPb();
+      return;
+    }
     const key = ev.target.dataset.pbfill;
     if (!key || !pbLast) return;
     const rows = pbLast.results.filter((x) => pbFillable(x) && (key === '*' || x.contractNumber === key));
     if (!rows.length) return;
-    const days = rows.reduce((t, x) => t + x.diffs.length, 0);
-    const who = rows.length === 1 ? `${rows[0].child} (${rows[0].contractNumber})` : `${rows.length} kinderen`, nNew = rows.filter((x) => x.status === 'ontbreekt').length;
-    if (!confirm(`De uren van ${who} in Portabase gelijkmaken aan de app voor ${monthName0(pbLast.month)}?${nNew ? ` Er ${nNew === 1 ? 'wordt 1 nieuwe registratie' : `worden ${nNew} nieuwe registraties`} aangemaakt.` : ''} Er ${days === 1 ? 'verandert 1 dag' : `veranderen ${days} dagen`}; wat alleen in Portabase staat, wordt overschreven. Opmerkingen in Portabase blijven staan. Er wordt niets verzonden: dat doe je zelf in Portabase.`)) return;
+    // Alleen vragen als er uren in Portabase worden gewijzigd of weggehaald; een lege of nieuwe registratie wordt meteen ingevuld.
+    const lost = rows.flatMap((x) => x.diffs.filter((d) => d.portabase.length).map((d) => `${x.child}: ${nlDate(d.date)} (${d.portabase.map((t) => t.replace('-', '–')).join(', ')})`));
+    if (lost.length && !confirm(`Deze uren in Portabase worden vervangen door wat in de app staat:\n\n${lost.slice(0, 15).join('\n')}${lost.length > 15 ? `\n… en nog ${lost.length - 15}` : ''}\n\nDoorgaan?`)) return;
     $('pbResult').querySelectorAll('button').forEach((b) => { b.disabled = true; });
     ev.target.textContent = 'Bezig met invullen…'; $('pbErr').textContent = '';
     let fill;
