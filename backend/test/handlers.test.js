@@ -954,7 +954,7 @@ test('status van de uren per kind per maand: geen status, ingediend, betaald', a
   const cur = async () => (await call(h.getSettings)).jsonBody.monthStatus;
   assert.deepEqual(await cur(), {});   // standaard: geen status
   let r = (await set({}, new Date('2026-04-02T10:00:00Z'))).jsonBody.monthStatus;
-  assert.deepEqual(r[`${kid.id}|2026-03`], { status: 'ingediend', by: 'mariko@voorbeeld.nl', at: '2026-04-02T10:00:00.000Z' });
+  assert.deepEqual(r[`${kid.id}|2026-03`], { status: 'ingediend', by: 'mariko@voorbeeld.nl', byName: '', at: '2026-04-02T10:00:00.000Z' });
   r = (await set({ status: 'betaald' }, new Date('2026-04-20T10:00:00Z'))).jsonBody.monthStatus;
   assert.equal(r[`${kid.id}|2026-03`].status, 'betaald');
   assert.equal(Object.keys(await cur()).filter((k) => k.startsWith(kid.id)).length, 1);   // één status per kind en maand
@@ -978,18 +978,38 @@ test('status van de uren per kind per maand: geen status, ingediend, betaald', a
   assert.deepEqual(await repo.forInstance('andereorg').listMonthStatuses(), []);
 });
 
-test('voorkeuren per account: het thema, standaard automatisch', async () => {
+test('voorkeuren per account: het thema, standaard automatisch, en een eigen naam', async () => {
   const u = (email) => ({ email, kind: 'local', role: 'gebruiker', instanceId: 'main', name: 'x', mustChange: false });
   const me = async (email) => (await h.me({ user: u(email), repo })).jsonBody.prefs;
-  assert.deepEqual(await me('thema@voorbeeld.nl'), { theme: 'auto' });   // standaard
+  assert.deepEqual(await me('thema@voorbeeld.nl'), { theme: 'auto', name: '' });   // standaard
   await assert.rejects(h.putPrefs({ user: u('thema@voorbeeld.nl'), repo, body: { theme: 'paars' } }), (e) => e.status === 400);
   await assert.rejects(h.putPrefs({ user: u('thema@voorbeeld.nl'), repo, body: {} }), (e) => e.status === 400);
-  assert.deepEqual((await h.putPrefs({ user: u('thema@voorbeeld.nl'), repo, body: { theme: 'dark' } })).jsonBody.prefs, { theme: 'dark' });
-  assert.deepEqual(await me('thema@voorbeeld.nl'), { theme: 'dark' });
-  assert.deepEqual(await me('Thema@Voorbeeld.nl'), { theme: 'dark' });   // hoofdletters maken geen verschil
-  assert.deepEqual(await me('ander@voorbeeld.nl'), { theme: 'auto' });  // per account
+  assert.deepEqual((await h.putPrefs({ user: u('thema@voorbeeld.nl'), repo, body: { theme: 'dark' } })).jsonBody.prefs, { theme: 'dark', name: '' });
+  assert.deepEqual(await me('thema@voorbeeld.nl'), { theme: 'dark', name: '' });
+  assert.deepEqual(await me('Thema@Voorbeeld.nl'), { theme: 'dark', name: '' });   // hoofdletters maken geen verschil
+  assert.deepEqual(await me('ander@voorbeeld.nl'), { theme: 'auto', name: '' });  // per account
   await h.putPrefs({ user: u('thema@voorbeeld.nl'), repo, body: { theme: 'light' } });
-  assert.deepEqual(await me('thema@voorbeeld.nl'), { theme: 'light' });
+  assert.deepEqual(await me('thema@voorbeeld.nl'), { theme: 'light', name: '' });
+  // naam: los van het thema te zetten, blijft staan als alleen het thema verandert
+  await assert.rejects(h.putPrefs({ user: u('thema@voorbeeld.nl'), repo, body: { name: 'a'.repeat(61) } }), (e) => e.status === 400);
+  await assert.rejects(h.putPrefs({ user: u('thema@voorbeeld.nl'), repo, body: { name: 'x@y.nl' } }), (e) => e.status === 400);
+  assert.deepEqual((await h.putPrefs({ user: u('thema@voorbeeld.nl'), repo, body: { name: '  Mariko  van  Dam ' } })).jsonBody.prefs, { theme: 'light', name: 'Mariko van Dam' });
+  await h.putPrefs({ user: u('thema@voorbeeld.nl'), repo, body: { theme: 'dark' } });
+  assert.deepEqual(await me('thema@voorbeeld.nl'), { theme: 'dark', name: 'Mariko van Dam' });
+  // Microsoft: een lege naam wordt de eerste keer voorgevuld uit het account; daarna niet meer overschreven
+  const ms = (email, claimName) => ({ email, kind: 'microsoft', role: 'gebruiker', instanceId: 'main', claimName });
+  assert.equal((await h.me({ user: ms('ms-naam@voorbeeld.nl', 'Rick Voorbeeld'), repo })).jsonBody.prefs.name, 'Rick Voorbeeld');
+  await h.putPrefs({ user: ms('ms-naam@voorbeeld.nl'), repo, body: { name: 'Rick' } });
+  assert.equal((await h.me({ user: ms('ms-naam@voorbeeld.nl', 'Rick Voorbeeld'), repo })).jsonBody.prefs.name, 'Rick');
+  // "gezet door" toont de naam; zonder naam blijft het adres (byName leeg)
+  const kid = (await call(h.createChild, { body: { firstName: 'Naamtest', contracts: [K({})] } })).jsonBody;
+  await h.putMonthStatus({ user: { ...fixedUser, email: 'thema@voorbeeld.nl' }, repo, body: { childId: kid.id, month: '2026-05', status: 'ingediend' } });
+  let st = (await call(h.getSettings)).jsonBody.monthStatus[`${kid.id}|2026-05`];
+  assert.deepEqual([st.by, st.byName], ['thema@voorbeeld.nl', 'Mariko van Dam']);
+  await h.putMonthStatus({ user: { ...fixedUser, email: 'zonder-naam@voorbeeld.nl' }, repo, body: { childId: kid.id, month: '2026-05', status: 'betaald' } });
+  st = (await call(h.getSettings)).jsonBody.monthStatus[`${kid.id}|2026-05`];
+  assert.deepEqual([st.by, st.byName], ['zonder-naam@voorbeeld.nl', '']);
+  await call(h.deleteChild, { params: { id: kid.id } });
 });
 
 test('feestdagen: standaardlijst, eigen keuze en uitzonderingen per datum', async () => {

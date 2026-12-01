@@ -514,7 +514,11 @@ async function putMonthStatus({ user, repo, body, now = new Date() }) {
   await repo.setMonthStatus(s.childId, s.month, s.status, user.email, now.toISOString());
   return { status: 200, jsonBody: { monthStatus: await monthStatusMap(repo) } };
 }
-const monthStatusMap = async (repo) => Object.fromEntries((await repo.listMonthStatuses()).map((r) => [`${r.childId}|${r.month}`, { status: r.status, by: r.by, at: r.at }]));
+const monthStatusMap = async (repo) => {
+  const rows = await repo.listMonthStatuses(), names = new Map();
+  for (const email of new Set(rows.map((r) => r.by).filter(Boolean))) names.set(email, await displayNameOf(repo, email));
+  return Object.fromEntries(rows.map((r) => [`${r.childId}|${r.month}`, { status: r.status, by: r.by, byName: names.get(r.by) || '', at: r.at }]));
+};
 
 // Feestdagen die als gesloten gelden, met uitzonderingen per datum (open ondanks de feestdag). Zonder eigen keuze geldt de standaardlijst.
 const holidaySettings = async (repo) => (await repo.getHolidays()) || { closed: v.HOLIDAYS_DEFAULT, openDates: [] };
@@ -726,16 +730,32 @@ async function logout({ repo, headers }) {
 
 const THEMES = ['light', 'dark', 'auto'];
 // Voorkeuren van de ingelogde persoon (nu het thema: licht, donker of automatisch naar het besturingssysteem; standaard automatisch).
+// Eigen voorkeuren (per persoon, los van de organisatie): thema en naam. Wat niet wordt meegestuurd, blijft staan.
 async function putPrefs({ user, repo, body }) {
-  const theme = body && body.theme;
-  if (!THEMES.includes(theme)) throw new HttpError(400, 'Kies een thema: licht, donker of automatisch.');
-  await repo.setUserPrefs(user.email, { theme });
-  return { status: 200, jsonBody: { prefs: { theme } } };
+  const b = body || {};
+  if (b.theme === undefined && b.name === undefined) throw new HttpError(400, 'Geef een thema of een naam op.');
+  if (b.theme !== undefined && !THEMES.includes(b.theme)) throw new HttpError(400, 'Kies een thema: licht, donker of automatisch.');
+  const old = await repo.getUserPrefs(user.email);
+  const next = { ...old, ...(b.theme !== undefined ? { theme: b.theme } : {}), ...(b.name !== undefined ? { name: v.parseDisplayName(b.name) } : {}) };
+  await repo.setUserPrefs(user.email, next);
+  return { status: 200, jsonBody: { prefs: { theme: THEMES.includes(next.theme) ? next.theme : 'auto', name: next.name || '' } } };
+}
+// Naam van een persoon voor "gezet door": de eigen naam (voorkeuren), anders de naam van het lokale account, anders leeg (dan het adres).
+async function displayNameOf(repo, email) {
+  const prefs = await repo.getUserPrefs(email);
+  if (prefs && prefs.name) return prefs.name;
+  const account = repo.getAccount ? await repo.getAccount(email) : null;
+  return (account && account.name && account.name !== email) ? account.name : '';
 }
 
 async function me({ user, repo }) {
-  const prefs = repo ? await repo.getUserPrefs(user.email) : {};
-  return { status: 200, jsonBody: { prefs: { theme: THEMES.includes(prefs.theme) ? prefs.theme : 'auto' }, kind: user.kind, email: user.email, name: user.name, role: user.role, platformAdmin: !!user.platformAdmin,
+  let prefs = repo ? await repo.getUserPrefs(user.email) : {};
+  // Nog geen naam: voorvullen met de naam uit het Microsoft-account of het lokale account (alleen de eerste keer; daarna past de persoon hem zelf aan).
+  if (repo && prefs.name === undefined) {
+    const name = user.claimName || (await displayNameOf(repo, user.email));
+    if (name) { prefs = { ...prefs, name }; await repo.setUserPrefs(user.email, prefs); }
+  }
+  return { status: 200, jsonBody: { prefs: { theme: THEMES.includes(prefs.theme) ? prefs.theme : 'auto', name: prefs.name || '' }, kind: user.kind, email: user.email, name: user.name, role: user.role, platformAdmin: !!user.platformAdmin,
     organisation: user.organisation, organisations: user.organisations || [],
     permissions: perm.permissionsFor(user), assignableRoles: perm.assignableRoles(user.role), mustChange: user.mustChange, totp: !!user.totp } };
 }

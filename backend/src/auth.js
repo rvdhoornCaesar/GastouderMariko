@@ -38,7 +38,9 @@ function parsePrincipal(headers) {
   }
   const diag = { provider: principal.identityProvider || null, detailsMasked: isMasked(details), usedClaim: chosen !== details,
     claimTypes: claims.map((c) => c.typ).slice(0, 20), emailClaimsMasked: claims.filter((c) => EMAIL_CLAIMS.includes(c.typ)).map((c) => isMasked(c.val)) };
-  return { name: chosen, email: chosen.toLowerCase(), userId: String(principal.userId), masked: isMasked(chosen), diag };
+  // Weergavenaam uit het Microsoft-account (claim 'name'), als die er is; alleen om een lege naam bij de voorkeuren voor te vullen.
+  const claimName = (claims.find((c) => c.typ === 'name' && !c.val.includes('@') && !isMasked(c.val)) || {}).val || '';
+  return { name: chosen, email: chosen.toLowerCase(), userId: String(principal.userId), masked: isMasked(chosen), diag, claimName: claimName.replace(/\s+/g, ' ').trim().slice(0, 60) };
 }
 
 // Het platform geeft soms een afgeschermd adres door ('dot*****') zonder claims. Het userId van Static Web Apps blijft wel gelijk. Na
