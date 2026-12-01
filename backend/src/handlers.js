@@ -233,13 +233,16 @@ async function portabaseSetup({ user, repo, body, env, now, fetchImpl }) {
   const children = await repo.listChildren();
   const entries = (await repo.listEntriesOfMonth(month)).filter((e) => !startDate || e.date >= startDate);
   const app = new Map();
-  // Contracten zonder gastouderbureau (het bureau is optioneel; de Excel-import zet het niet) doen ook mee, maar alleen als ze op nummer of
-  // naam bij Portabase passen; anders horen ze waarschijnlijk bij een ander bureau en worden ze weggelaten.
+  // Contracten zonder gastouderbureau (het bureau is optioneel; de Excel-import zet het niet) worden overgeslagen: zonder bureau is niet
+  // bekend in welk urensysteem ze horen. Ze komen wel als melding terug (noAgency), zodat het bureau bij Kinderen gekozen kan worden.
+  const noAgency = new Set();
   for (const c of children) for (const k of c.contracts) {
-    if ((k.agencyId && k.agencyId !== agencyId) || (k.start && k.start > last) || (k.end && k.end < first)) continue;
+    if ((k.start && k.start > last) || (k.end && k.end < first)) continue;
+    if (!k.agencyId) { noAgency.add(c.name); continue; }
+    if (k.agencyId !== agencyId) continue;
     const nr = String(k.number || '').trim();
-    const key = `${k.agencyId ? '' : 'zonder:'}${nr ? `nr:${nr}` : `kind:${c.id}`}`;
-    const cur = app.get(key) || { contractNumber: nr, childObj: c, days: {}, noAgency: !k.agencyId };
+    const key = nr ? `nr:${nr}` : `kind:${c.id}`;
+    const cur = app.get(key) || { contractNumber: nr, childObj: c, days: {} };
     for (const e of entries) if (e.contractId === k.id) (cur.days[e.date] ||= []).push({ start: e.start, end: e.end });
     app.set(key, cur);
   }
@@ -257,12 +260,11 @@ async function portabaseSetup({ user, repo, body, env, now, fetchImpl }) {
   try { regs = portabase.parseRegistrationList(await session.get('/mijn-uren/urenregistraties')).filter((r) => r.month === month); } catch (e) { portabaseFail(e); }
   const free = new Set(regs);
   const pairs = [];
-  const order = (x, y) => (x.noAgency ? 1 : 0) - (y.noAgency ? 1 : 0);   // contracten met dit bureau gaan voor
-  for (const a of [...app.values()].sort(order)) {
+  for (const a of app.values()) {
     const r = a.contractNumber && regs.find((x) => x.contractNumber === a.contractNumber && free.has(x));
     if (r) { free.delete(r); pairs.push({ a, r, by: 'nummer' }); } else pairs.push({ a, r: null });
   }
-  for (const p of pairs.filter((x) => !x.r).sort((x, y) => order(x.a, y.a))) {
+  for (const p of pairs.filter((x) => !x.r)) {
     const cands = [...free].filter((x) => portabase.sameChild(p.a.childObj, x.childName));
     if (cands.length === 1) { free.delete(cands[0]); p.r = cands[0]; p.by = 'naam'; } else if (cands.length > 1) p.ambiguous = cands;
   }
@@ -275,14 +277,13 @@ async function portabaseSetup({ user, repo, body, env, now, fetchImpl }) {
     try { create = portabase.parseCreateForm(await session.get('/mijn-uren/urenregistraties/toevoegen')); } catch (e) { portabaseFail(e); }
     const used = new Set(pairs.filter((x) => x.r).map((x) => x.r.contractNumber));   // contracten die al een registratie hebben
     const running = create.contracts.filter((c) => (!c.start || c.start <= last) && (!c.end || c.end >= first) && !used.has(c.contractNumber));
-    for (const p of pairs.filter((x) => x.a && !x.r && !x.ambiguous).sort((x, y) => order(x.a, y.a))) {
+    for (const p of pairs.filter((x) => x.a && !x.r && !x.ambiguous)) {
       const byNr = p.a.contractNumber && running.filter((c) => c.contractNumber === p.a.contractNumber);
       const cands = byNr && byNr.length ? byNr : running.filter((c) => portabase.sameChild(p.a.childObj, c.childName));
       if (cands.length === 1) { p.c = cands[0]; used.add(p.c.contractNumber); running.splice(running.indexOf(p.c), 1); }
     }
   }
-  // Contracten zonder bureau die nergens bij passen: weglaten.
-  return { month, agencyId, session, pairs: pairs.filter((x) => !(x.a && x.a.noAgency && !x.r && !x.c && !x.ambiguous)), create };
+  return { month, agencyId, session, pairs, create, noAgency: [...noAgency].sort((x, y) => x.localeCompare(y, 'nl')) };
 }
 const diffsOf = (appDays, pbDays) => {
   const out = [];
@@ -295,7 +296,7 @@ const diffsOf = (appDays, pbDays) => {
 const portabaseFail = (e) => { if (e instanceof portabase.PortabaseError) throw new HttpError(502, e.message); throw e; };
 
 async function comparePortabase(args) {
-  const { month, agencyId, session, pairs } = await portabaseSetup({ now: new Date(), ...args });
+  const { month, agencyId, session, pairs, noAgency } = await portabaseSetup({ now: new Date(), ...args });
   const results = [];
   try {
     let reads = 0;
@@ -303,7 +304,7 @@ async function comparePortabase(args) {
       const appDays = a ? a.days : {};
       const row = { contractNumber: r ? r.contractNumber : a.contractNumber || null, appContractNumber: a ? a.contractNumber || null : null, matchedBy: by || null,
         child: a ? a.childObj.name : (r.childName || null), appHours: a ? hoursOf(appDays) : null, portabaseHours: null, status: '', diffs: [],
-        candidates: (ambiguous || []).map((x) => x.contractNumber), editable: !!(r && r.editable), noAgency: !!(a && a.noAgency) };
+        candidates: (ambiguous || []).map((x) => x.contractNumber), editable: !!(r && r.editable) };
       if (!a) row.status = 'alleen-portabase';
       else if (ambiguous) row.status = 'twijfel';
       else if (!r) { row.status = 'ontbreekt'; row.diffs = diffsOf(appDays, {}); if (pairs.find((x) => x.a === a).c) { row.contractNumber = pairs.find((x) => x.a === a).c.contractNumber; row.creatable = true; } }
@@ -319,7 +320,7 @@ async function comparePortabase(args) {
     }
   } catch (e) { portabaseFail(e); }
   results.sort((x, y) => (x.child || '').localeCompare(y.child || '', 'nl') || String(x.contractNumber).localeCompare(String(y.contractNumber)));
-  return { status: 200, jsonBody: { month, agencyId, results } };
+  return { status: 200, jsonBody: { month, agencyId, results, noAgency } };
 }
 
 // Invullen in Portabase: per gekozen registratie (contractnummer in Portabase) alle dagen van de maand gelijkmaken aan de app en opslaan,

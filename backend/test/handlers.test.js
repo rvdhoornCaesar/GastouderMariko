@@ -1106,7 +1106,7 @@ test('vergelijken met Portabase: op contractnummer en anders op naam; gelijk, ve
   const mk = async (firstName, lastName, number) => (await call(h.createChild, { body: { firstName, lastName, contracts: [KN(number)] } })).jsonBody;
   const a = await mk('Anna', 'Appel', '2027.00001'), b = await mk('Bram', 'Boom', '2027.00002'), c = await mk('Cas', 'Cor', '2027.00003');
   const d = await mk('Dirk', 'Dam', '2027.00004'), e = await mk('Eva', 'Eik', ''), f = await mk('Fien', 'Vos', '2027.00077'), g = await mk('Gijs', 'Gans', '');
-  // zonder gastouderbureau (zoals na de Excel-import): Iris past op naam bij Portabase, Karel past nergens bij en wordt weggelaten
+  // zonder gastouderbureau (zoals na de Excel-import): wordt overgeslagen, ook als de naam in Portabase staat, maar wel gemeld
   const noAg = async (firstName, lastName) => (await call(h.createChild, { body: { firstName, lastName, contracts: [K({ start: '2027-01-01', end: '2027-12-31' })] } })).jsonBody;
   const iris = await noAg('Iris', 'IJs'), karel = await noAg('Karel', 'Kers');
   const add = (child, date, start, end) => call(h.createEntry, { body: { date, contractId: child.contracts[0].id, start, end } });
@@ -1152,8 +1152,9 @@ test('vergelijken met Portabase: op contractnummer en anders op naam; gelijk, ve
   assert.deepEqual(r.results.map((x) => [x.child, x.contractNumber, x.status, x.matchedBy]), [
     ['Anna Appel', '2027.00001', 'gelijk', 'nummer'], ['Bram Boom', '2027.00002', 'verschil', 'nummer'], ['Cas Cor', '2027.00003', 'ontbreekt', null],
     ['Dirk Dam', '2027.00004', 'verzonden', 'nummer'], ['Eva Eik', '2027.00005', 'gelijk', 'naam'], ['Fien Vos', '2027.00006', 'gelijk', 'naam'],
-    ['Gijs Gans', null, 'twijfel', null], ['Iris IJs', '2027.00009', 'verzonden', 'naam']]);
-  assert.equal(by['Iris IJs'].noAgency, true); assert.equal(by['Anna Appel'].noAgency, false);
+    ['Gijs Gans', null, 'twijfel', null], ['Iris IJs', '2027.00009', 'alleen-portabase', null]]);
+  assert.equal(by['Iris IJs'].appHours, null);
+  assert.ok(r.noAgency.includes('Iris IJs') && r.noAgency.includes('Karel Kers') && !r.noAgency.includes('Anna Appel'));
   assert.equal(by['Anna Appel'].appHours, 12); assert.equal(by['Anna Appel'].portabaseHours, 12);
   assert.deepEqual(by['Bram Boom'].diffs, [
     { date: '2027-03-02', app: ['08:00-12:00'], portabase: ['08:00-12:30'] },
