@@ -1318,3 +1318,29 @@ test('invullen in Portabase: maakt de registratie gelijk aan de app, houdt opmer
   await h.putHoursLogin({ user: fixedUser, repo, env: kenv, body: { agencyId: id, remove: true } });
   await repo.setAgencyLinks(linksBefore);
 });
+
+test('naam bij het toevoegen van een gebruiker: wordt de beginnaam, de persoon kan hem zelf aanpassen, een eigen naam blijft staan', async () => {
+  const admin = require('../src/admin-handlers');
+  const prefsName = async (email) => (await repo.getUserPrefs(email)).name;
+  // lokaal account
+  await assert.rejects(call(h.createAccount, { body: { email: 'naam-lokaal@voorbeeld.nl', role: 'gebruiker', name: 'a@b' } }), (e) => e.status === 400);
+  await call(h.createAccount, { body: { email: 'naam-lokaal@voorbeeld.nl', role: 'gebruiker', name: ' Anna  Appel ' } });
+  assert.equal(await prefsName('naam-lokaal@voorbeeld.nl'), 'Anna Appel');
+  assert.equal((await call(h.listAccounts)).jsonBody.find((a) => a.email === 'naam-lokaal@voorbeeld.nl').name, 'Anna Appel');
+  // de persoon past hem zelf aan; daarna wordt hij niet meer overschreven
+  await h.putPrefs({ user: { email: 'naam-lokaal@voorbeeld.nl', kind: 'local' }, repo, body: { name: 'Anna' } });
+  assert.equal((await call(h.listAccounts)).jsonBody.find((a) => a.email === 'naam-lokaal@voorbeeld.nl').name, 'Anna');
+  // Microsoft-gebruiker (toegestane gebruikers): naam bij het nieuwe adres
+  const before = (await call(h.getSettings)).jsonBody.users;
+  const r = (await call(h.putUsers, { body: { users: [...before, 'naam-ms@voorbeeld.nl'], names: { 'Naam-MS@voorbeeld.nl': 'Bram Boom' } } })).jsonBody;
+  assert.equal(r.userNames['naam-ms@voorbeeld.nl'], 'Bram Boom');
+  assert.equal((await call(h.getSettings)).jsonBody.userNames['naam-ms@voorbeeld.nl'], 'Bram Boom');
+  await assert.rejects(call(h.putUsers, { body: { users: before, names: { 'x@voorbeeld.nl': 'a'.repeat(61) } } }), (e) => e.status === 400);
+  // beheerder toevoegen bij een organisatie (Admin): naam alleen als er nog geen is
+  const org = (await call(admin.createOrganisation, { body: { name: 'Naamorg' } })).jsonBody.organisation;
+  await call(admin.addOrganisationManager, { params: { id: org.id }, body: { email: 'naam-ms@voorbeeld.nl', login: 'microsoft', name: 'Iemand Anders' } });
+  assert.equal(await prefsName('naam-ms@voorbeeld.nl'), 'Bram Boom');
+  await call(admin.addOrganisationManager, { params: { id: org.id }, body: { email: 'naam-nieuw@voorbeeld.nl', login: 'microsoft', name: 'Cas Cor' } });
+  assert.equal(await prefsName('naam-nieuw@voorbeeld.nl'), 'Cas Cor');
+  await call(h.putUsers, { body: { users: before } });
+});

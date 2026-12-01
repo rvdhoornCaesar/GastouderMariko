@@ -8,6 +8,7 @@ const { careInfo, warningsOf, typesOf } = require('./care-types');
 const v = require('./validation');
 const hoursLogins = require('./hours-logins');
 const portabase = require('./portabase');
+const { displayNameOf, presetName } = require('./names');
 
 const newId = () => Math.random().toString(36).slice(2, 10).padEnd(8, '0');
 
@@ -147,7 +148,7 @@ async function getSettings({ user, repo, env }) {
   perm.require(user, 'settings:read');
   const opening = (await repo.getOpening()) || v.DEFAULT_OPENING;
   const manage = perm.can(user, 'settings:write');   // wie mag toegang regelen, ziet de gebruikerslijsten en de technische info
-  return { status: 200, jsonBody: { rates: await repo.getRates(), users: manage ? await msMembers(repo, user.instanceId, env) : [], fixedUsers: manage ? fixedUsers(env) : [], me: user.email, opening, ownChildren: await repo.getOwnChildren(), vacations: await repo.getVacations(), sickDays: await repo.getSickDays(), ...(await careSettings(repo, user)), monthStatus: await monthStatusMap(repo), hoursLogins: manage ? hoursLogins.publicView(await repo.getHoursLogins()) : [], holidays: await holidaySettings(repo), startDate: await repo.getStartDate(), firstEntry: await repo.firstEntryDate(), runtime: manage ? process.version : undefined } };
+  return { status: 200, jsonBody: { rates: await repo.getRates(), users: manage ? await msMembers(repo, user.instanceId, env) : [], fixedUsers: manage ? fixedUsers(env) : [], userNames: manage ? await namesOf(repo, [...fixedUsers(env), ...(await msMembers(repo, user.instanceId, env))]) : {}, me: user.email, opening, ownChildren: await repo.getOwnChildren(), vacations: await repo.getVacations(), sickDays: await repo.getSickDays(), ...(await careSettings(repo, user)), monthStatus: await monthStatusMap(repo), hoursLogins: manage ? hoursLogins.publicView(await repo.getHoursLogins()) : [], holidays: await holidaySettings(repo), startDate: await repo.getStartDate(), firstEntry: await repo.firstEntryDate(), runtime: manage ? process.version : undefined } };
 }
 
 // Inloggegevens van de gastouder voor het urensysteem van een bureau (voor het later automatisch invullen van de uren). Alleen bij een bureau
@@ -579,13 +580,18 @@ async function putUsers({ user, repo, env, body, now = new Date() }) {
   const users = v.parseUsers(body && body.users).filter((e) => !fixed.includes(e));
   if (!user.fixed && !users.includes(user.email) && !(await repo.getAccount(user.email))) throw new HttpError(400, 'Je kunt jezelf niet verwijderen.');
   const current = await msMembers(repo, user.instanceId, env);
+  const names = body && body.names && typeof body.names === 'object' ? body.names : {};   // optioneel { adres: naam } voor nieuwe gebruikers
+  for (const email of Object.keys(names)) v.parseDisplayName(names[email]);   // eerst alles controleren
   for (const email of users) {
     if (!(await repo.getMembership(user.instanceId, email))) await repo.saveMembership({ orgId: user.instanceId, email, role: 'beheerder', createdAt: now.toISOString(), source: 'toegestane gebruiker' });
+    const given = Object.keys(names).find((k) => k.trim().toLowerCase() === email);
+    if (given) await presetName(repo, email, names[given]);
   }
   for (const email of current) if (!users.includes(email)) await repo.deleteMembership(user.instanceId, email);
   await repo.setUsers(users);   // ook in de oude lijst, zodat terugdraaien naar de vorige versie dezelfde toegang geeft
-  return { status: 200, jsonBody: { users } };
+  return { status: 200, jsonBody: { users, userNames: await namesOf(repo, [...fixed, ...users]) } };
 }
+const namesOf = async (repo, emails) => { const out = {}; for (const e of emails) { const n = await displayNameOf(repo, e); if (n) out[e] = n; } return out; };
 
 // --- Lokale accounts: inloggen, uitloggen, wachtwoord wijzigen en (voor beheerders) accountbeheer ---
 // Wachtwoorden staan nooit leesbaar in de opslag (alleen scrypt-hashes) en sessiesleutels alleen als SHA-256.
@@ -740,13 +746,7 @@ async function putPrefs({ user, repo, body }) {
   await repo.setUserPrefs(user.email, next);
   return { status: 200, jsonBody: { prefs: { theme: THEMES.includes(next.theme) ? next.theme : 'auto', name: next.name || '' } } };
 }
-// Naam van een persoon voor "gezet door": de eigen naam (voorkeuren), anders de naam van het lokale account, anders leeg (dan het adres).
-async function displayNameOf(repo, email) {
-  const prefs = await repo.getUserPrefs(email);
-  if (prefs && prefs.name) return prefs.name;
-  const account = repo.getAccount ? await repo.getAccount(email) : null;
-  return (account && account.name && account.name !== email) ? account.name : '';
-}
+
 
 async function me({ user, repo }) {
   let prefs = repo ? await repo.getUserPrefs(user.email) : {};
@@ -801,7 +801,7 @@ async function listAccounts({ user, repo }) {
   const list = [];
   for (const m of await repo.listMembersOf(user.instanceId)) {
     const entity = await repo.getAccount(m.email);
-    if (entity) list.push({ ...memberAccount(m, entity, user.instanceId), manageable: manageable(user, m) });
+    if (entity) list.push({ ...memberAccount(m, entity, user.instanceId), name: await displayNameOf(repo, m.email), manageable: manageable(user, m) });
   }
   return { status: 200, jsonBody: list };
 }
@@ -811,6 +811,7 @@ async function listAccounts({ user, repo }) {
 async function createAccount({ user, repo, body, now = new Date() }) {
   requireAdmin(user);
   const email = v.parseAccountEmail(body && body.email);
+  const name = v.parseDisplayName(body && body.name);
   const role = body && body.role !== undefined ? v.parseRole(body.role) : 'gebruiker';   // standaard de minste rechten
   if (!perm.canManageRole(user, role)) throw new HttpError(403, 'Je kunt geen account met deze rol aanmaken.');
   if (await repo.getMembership(user.instanceId, email)) throw new HttpError(409, 'Dit e-mailadres is al lid van deze organisatie.');
@@ -818,10 +819,11 @@ async function createAccount({ user, repo, body, now = new Date() }) {
   if (!entity) {
     tempPassword = P.generateTempPassword();
     // role en instanceId in het account zelf zijn alleen nog voor terugdraaien naar de vorige versie; de lidmaatschappen gelden.
-    await repo.saveAccount({ email, name: String((body && body.name) ?? '').trim().slice(0, 100), role, instanceId: user.instanceId, mustChange: true, createdAt: now.toISOString(), passwordHash: await P.hashPassword(tempPassword) });
+    await repo.saveAccount({ email, name, role, instanceId: user.instanceId, mustChange: true, createdAt: now.toISOString(), passwordHash: await P.hashPassword(tempPassword) });
     entity = await repo.getAccount(email);
   }
   await repo.saveMembership({ orgId: user.instanceId, email, role, createdAt: now.toISOString(), source: 'accountbeheer' });
+  await presetName(repo, email, name);
   return { status: 201, jsonBody: { account: memberAccount({ role }, entity, user.instanceId), tempPassword, existing: tempPassword === null } };
 }
 

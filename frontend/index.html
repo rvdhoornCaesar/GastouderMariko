@@ -599,6 +599,7 @@
       <form class="user-row" id="accountForm">
         <div><label for="accEmail">E-mailadres</label><input type="email" id="accEmail" required></div>
         <button class="btn small">+</button>
+        <div style="grid-column:1/-1"><label for="accName">Naam (optioneel; de gebruiker kan hem later zelf aanpassen)</label><input type="text" id="accName" maxlength="60" autocomplete="off"></div>
         <div style="grid-column:1/-1"><label for="accRole">Rol</label><select id="accRole"></select></div>
       </form>
       <p class="hint" style="margin-top:8px"><strong>Gebruiker:</strong> uren invullen en het overzicht zien. <strong>Beheerder:</strong> ook kinderen, contracten, instellingen en lokale accounts beheren. <strong>Admin:</strong> alles, plus het tabblad Admin. Je beheert alleen accounts met een rol tot en met die van jezelf.</p>
@@ -613,6 +614,7 @@
       <form class="user-row" id="userForm">
         <div><label for="userEmail">E-mailadres</label><input type="email" id="userEmail" required></div>
         <button class="btn small">+</button>
+        <div style="grid-column:1/-1"><label for="userName">Naam (optioneel; de gebruiker kan hem later zelf aanpassen)</label><input type="text" id="userName" maxlength="60" autocomplete="off"></div>
       </form>
       <div class="err" id="userErr"></div>
     </div>
@@ -2526,7 +2528,8 @@
           `<tr class="${isCurrentYear(r) ? 'cur' : ''}">${many ? `<td>${typeLabel(r.type || 'gastouder')}</td>` : ''}<td>${nlDate(r.from)}</td><td>${r.to ? nlDate(r.to) : 'doorlopend'}</td><td class="num">${euro(r.rate)}</td>
            <td class="num"><button class="link" data-rmrate="${r.id}" title="Verwijderen">✕</button></td></tr>`).join('')}</table>`
       : '<div class="empty">Nog geen algemeen tarief.</div>';
-    const row = (e, fixed) => `<div class="entry"><div class="who">${esc(e)}${fixed ? '<span class="tag">admin</span>' : '<span class="tag">beheerder</span>'}${e === me ? '<span class="tag">jij</span>' : ''}</div>
+    const uName = (e) => (state.settings.userNames || {})[e];
+    const row = (e, fixed) => `<div class="entry"><div class="who">${uName(e) ? `${esc(uName(e))} <span class="sub">${esc(e)}</span>` : esc(e)}${fixed ? '<span class="tag">admin</span>' : '<span class="tag">beheerder</span>'}${e === me ? '<span class="tag">jij</span>' : ''}</div>
       ${fixed || e === me ? '' : `<button class="link" data-rmuser="${esc(e)}" title="Verwijderen">✕</button>`}</div>`;
     $('userList').innerHTML = fixedUsers.map((e) => row(e, true)).join('') + users.map((e) => row(e, false)).join('')
       || '<div class="empty">Nog geen gebruikers.</div>';
@@ -2722,11 +2725,12 @@
   });
   $('userForm').addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    if (await saveSetting($('userErr'), 'users', { users: [...state.settings.users, $('userEmail').value] }, (res) => { state.settings.users = res.users; })) ev.target.reset();
+    const email = $('userEmail').value, name = $('userName').value.trim();
+    if (await saveSetting($('userErr'), 'users', { users: [...state.settings.users, email], ...(name ? { names: { [email]: name } } : {}) }, (res) => { state.settings.users = res.users; state.settings.userNames = res.userNames || {}; })) ev.target.reset();
   });
   $('userList').addEventListener('click', (ev) => {
     const email = ev.target.dataset.rmuser;
-    if (email && confirm(`${email} de toegang ontnemen?`)) saveSetting($('userErr'), 'users', { users: state.settings.users.filter((e) => e !== email) }, (res) => { state.settings.users = res.users; });
+    if (email && confirm(`${email} de toegang ontnemen?`)) saveSetting($('userErr'), 'users', { users: state.settings.users.filter((e) => e !== email) }, (res) => { state.settings.users = res.users; state.settings.userNames = res.userNames || {}; });
   });
 
   // --- Lokale accounts ---
@@ -2902,8 +2906,10 @@
     } else if (d.orgmgr) {
       const email = prompt('E-mailadres van de nieuwe beheerder:');
       if (!email) return;
+      const name = prompt('Naam van de nieuwe beheerder (optioneel; de beheerder kan hem later zelf aanpassen):', '');
+      if (name === null) return;
       const lokaal = confirm('Moet de beheerder met een lokaal account inloggen (tijdelijk wachtwoord)?\n\nOK = lokaal account, Annuleren = Microsoft-account.');
-      const r = await guard(() => api('POST', `organisations/${d.orgmgr}/managers`, { email, login: lokaal ? 'lokaal' : 'microsoft' }));
+      const r = await guard(() => api('POST', `organisations/${d.orgmgr}/managers`, { email, name: name.trim(), login: lokaal ? 'lokaal' : 'microsoft' }));
       if (r) { showOrgMsg(managerMsg(r)); await loadOrgs(); }
     } else if (d.orgdelete) {
       if (confirm(`Organisatie "${o(d.orgdelete).name}" verwijderen?\n\nDe leden kunnen er direct niet meer in. De gegevens blijven ${retentionDays} dagen bewaard en je kunt hem terugzetten.`)) {
@@ -2997,7 +3003,7 @@
     applyRole();
     renderMfa();
     if (card.hidden) return;
-    $('accountList').innerHTML = accounts.length ? accounts.map((a) => `<div class="entry" style="flex-wrap:wrap"><div style="min-width:0;overflow-wrap:anywhere;flex:1 1 100%"><div class="who">${esc(a.email)}${a.mustChange ? '<span class="tag">tijdelijk wachtwoord</span>' : ''}${a.totp ? '<span class="tag">2FA</span>' : ''}</div>
+    $('accountList').innerHTML = accounts.length ? accounts.map((a) => `<div class="entry" style="flex-wrap:wrap"><div style="min-width:0;overflow-wrap:anywhere;flex:1 1 100%"><div class="who">${a.name ? `${esc(a.name)} <span class="sub">${esc(a.email)}</span>` : esc(a.email)}${a.mustChange ? '<span class="tag">tijdelijk wachtwoord</span>' : ''}${a.totp ? '<span class="tag">2FA</span>' : ''}</div>
         <div class="meta">${a.lastLogin ? 'laatst ingelogd ' + nlDate(a.lastLogin.slice(0, 10)) : 'nog niet ingelogd'}</div></div>
         <div style="display:flex;gap:4px;align-items:center;flex-shrink:0;flex-wrap:wrap;justify-content:flex-start">${a.manageable
           ? `<select data-roleacc="${esc(a.email)}" aria-label="Rol van ${esc(a.email)}" style="width:auto">${roleOptions(a.role, assignable())}</select>
@@ -3028,7 +3034,7 @@
     ev.preventDefault();
     $('accountErr').textContent = '';
     try {
-      const r = await api('POST', 'accounts', { email: $('accEmail').value, role: $('accRole').value });
+      const r = await api('POST', 'accounts', { email: $('accEmail').value, role: $('accRole').value, name: $('accName').value.trim() });
       ev.target.reset(); $('accRole').value = 'gebruiker';
       if (r.existing) showAdded(r.account.email); else showTemp(r.account.email, r.tempPassword);
       await loadAccounts();
