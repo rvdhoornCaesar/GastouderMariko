@@ -1095,3 +1095,76 @@ test('verbinding testen met het urensysteem: inloggen bij een nagebootste Portab
   await h.putHoursLogin({ user: fixedUser, repo, env: kenv, body: { agencyId: id, remove: true } });
   await repo.setAgencyLinks(linksBefore);
 });
+
+test('vergelijken met Portabase: op contractnummer en anders op naam; gelijk, verschil, ontbreekt, verzonden, twijfel en alleen in Portabase; alleen lezen', async () => {
+  const admin = require('../src/admin-handlers');
+  const kenv = { ...env, TOTP_KEY: 'testsleutel-testsleutel-testsleutel-1234' };
+  const linksBefore = await repo.getAgencyLinks();
+  const id = (await call(admin.createAgency, { body: { name: 'Bureau Vergelijk', hoursSystem: 'portabase', hoursUrl: 'https://vergelijk.opvanguren.nl' } })).jsonBody.id;
+  await repo.setAgencyLinks([...linksBefore, { agencyId: id, from: null, to: null }]);
+  const KN = (number) => K({ number, agencyId: id, start: '2027-01-01', end: '2027-12-31' });
+  const mk = async (firstName, lastName, number) => (await call(h.createChild, { body: { firstName, lastName, contracts: [KN(number)] } })).jsonBody;
+  const a = await mk('Anna', 'Appel', '2027.00001'), b = await mk('Bram', 'Boom', '2027.00002'), c = await mk('Cas', 'Cor', '2027.00003');
+  const d = await mk('Dirk', 'Dam', '2027.00004'), e = await mk('Eva', 'Eik', ''), f = await mk('Fien', 'Vos', '2027.00077'), g = await mk('Gijs', 'Gans', '');
+  const add = (child, date, start, end) => call(h.createEntry, { body: { date, contractId: child.contracts[0].id, start, end } });
+  await add(a, '2027-03-02', '09:00', '17:00'); await add(a, '2027-03-03', '07:30', '08:30'); await add(a, '2027-03-03', '15:00', '18:00');
+  await add(b, '2027-03-02', '08:00', '12:00'); await add(b, '2027-03-04', '08:00', '12:00');
+  await add(c, '2027-03-05', '08:00', '12:00'); await add(e, '2027-03-05', '08:00', '12:00'); await add(f, '2027-03-08', '13:00', '17:00');
+  await add(a, '2027-04-01', '08:00', '12:00');   // andere maand telt niet mee
+  // nagebootste Portabase met verzonnen registraties voor maart 2027
+  const reg = (days) => `<span><label>Contractnummer</label><span>x</span></span><form><registration-editor :days="${JSON.stringify(days).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></registration-editor></form>`;
+  const day = (...blocks) => ({ entries: blocks.length ? blocks.map(([x, y]) => ({ startTime: x, endTime: y, comment: '', hours: 1 })) : [{ startTime: '', endTime: '', comment: '', hours: null }] });
+  const row = (period, nr, name, rid, edit = true) => `<tr><td>${period}</td><td>${nr}</td><td>Ouder</td><td>${name}</td><td></td><td><a href="https://vergelijk.opvanguren.nl/mijn-uren/urenregistraties/${rid}${edit ? '/wijzigen' : ''}">x</a></td></tr>`;
+  const pages = {
+    '/mijn-uren/urenregistraties': `<table><thead><tr><th>Periode</th><th>Contractnummer</th><th>Ouder(s)</th><th><span>Naam kind</span><span>Kind</span></th><th>Uren</th><th>Opties</th></tr></thead><tbody>
+      ${row('mrt 2027', '2027.00001', 'Anna Appel', 101)}${row('mrt 2027', '2027.00002', 'Bram Boom', 102)}${row('mrt 2027', '2027.00004', 'Dirk Dam', 104, false)}
+      ${row('mrt 2027', '2027.00005', 'Eva Maria Eik', 105)}${row('mrt 2027', '2027.00006', 'Fien Vos', 106)}
+      ${row('mrt 2027', '2027.00007', 'Gijs Gans', 107)}${row('mrt 2027', '2027.00008', 'Gijs Gans', 108)}
+      ${row('mrt 2027', '2027.00009', 'Iris IJs', 109)}${row('feb 2027', '2027.00003', 'Cas Cor', 99)}
+    </tbody></table>`,
+    '/mijn-uren/urenregistraties/101/wijzigen': reg({ '2027-03-01': day(), '2027-03-02': day(['09:00', '17:00']), '2027-03-03': day(['15:00', '18:00'], ['7:30', '8:30']) }),
+    '/mijn-uren/urenregistraties/102/wijzigen': reg({ '2027-03-02': day(['08:00', '12:30']), '2027-03-06': day(['08:00', '09:00']) }),
+    '/mijn-uren/urenregistraties/105/wijzigen': reg({ '2027-03-05': day(['08:00', '12:00']) }),
+    '/mijn-uren/urenregistraties/106/wijzigen': reg({ '2027-03-08': day(['13:00', '17:00']) }),
+  };
+  const seen = [];
+  const fake = async (url, init = {}) => {
+    const u = new URL(url), method = init.method || 'GET';
+    seen.push(`${method} ${u.pathname}`);
+    const resp = (status, body, headers = {}) => new Response(body, { status, headers: new Headers({ 'set-cookie': '__Host-portabase_session=s1; path=/', ...headers }) });
+    if (u.pathname === '/login' && method === 'GET') return resp(200, '<form name="login"><input type="hidden" name="_token" value="t1"><input name="password"></form>');
+    if (u.pathname === '/login') return resp(302, '', { location: `${u.origin}/start` });
+    if (u.pathname === '/start') return resp(200, 'Welkom');
+    return pages[u.pathname] ? resp(200, pages[u.pathname]) : resp(404, '');
+  };
+  const cmp = (extra = {}) => h.comparePortabase({ user: fixedUser, repo, env: kenv, body: { agencyId: id, month: '2027-03' }, fetchImpl: fake, ...extra });
+  await assert.rejects(cmp(), (x) => x.status === 400);   // nog geen inloggegevens
+  await h.putHoursLogin({ user: fixedUser, repo, env: kenv, body: { agencyId: id, username: 'gastouder', password: 'pw' } });
+  await assert.rejects(cmp({ user: { ...fixedUser, role: 'gebruiker', fixed: false } }), (x) => x.status === 403);
+  await assert.rejects(cmp({ body: { agencyId: id, month: '2027-3' } }), (x) => x.status === 400);
+  const r = (await cmp()).jsonBody;
+  const by = Object.fromEntries(r.results.map((x) => [x.child, x]));
+  assert.deepEqual(r.results.map((x) => [x.child, x.contractNumber, x.status, x.matchedBy]), [
+    ['Anna Appel', '2027.00001', 'gelijk', 'nummer'], ['Bram Boom', '2027.00002', 'verschil', 'nummer'], ['Cas Cor', '2027.00003', 'ontbreekt', null],
+    ['Dirk Dam', '2027.00004', 'verzonden', 'nummer'], ['Eva Eik', '2027.00005', 'gelijk', 'naam'], ['Fien Vos', '2027.00006', 'gelijk', 'naam'],
+    ['Gijs Gans', null, 'twijfel', null], ['Iris IJs', '2027.00009', 'alleen-portabase', null]]);
+  assert.equal(by['Anna Appel'].appHours, 12); assert.equal(by['Anna Appel'].portabaseHours, 12);
+  assert.deepEqual(by['Bram Boom'].diffs, [
+    { date: '2027-03-02', app: ['08:00-12:00'], portabase: ['08:00-12:30'] },
+    { date: '2027-03-04', app: ['08:00-12:00'], portabase: [] },
+    { date: '2027-03-06', app: [], portabase: ['08:00-09:00'] }]);
+  assert.equal(by['Fien Vos'].appContractNumber, '2027.00077');   // nummer in de app wijkt af, gekoppeld op naam
+  assert.deepEqual(by['Gijs Gans'].candidates, ['2027.00007', '2027.00008']);
+  assert.equal(by['Iris IJs'].appHours, null);
+  // alleen lezen: na het inloggen uitsluitend GET-verzoeken, en nooit naar verzenden
+  assert.ok(seen.filter((x) => !x.endsWith('/login')).every((x) => x.startsWith('GET ')));
+  assert.ok(!seen.some((x) => x.includes('verzenden')));
+  assert.deepEqual(seen.slice(3).sort(), ['GET /mijn-uren/urenregistraties', ...[101, 102, 105, 106].map((n) => `GET /mijn-uren/urenregistraties/${n}/wijzigen`)]);
+  // gegevens kloppen niet: foutmelding, en daarna niet opnieuw proberen tot de verbinding weer is getest
+  const wrong = async (url, init = {}) => { const u = new URL(url); if (u.pathname === '/login' && init.method === 'POST') return new Response('', { status: 302, headers: { location: `${u.origin}/login` } }); return fake(url, init); };
+  await assert.rejects(cmp({ fetchImpl: wrong }), (x) => x.status === 502 && /Inloggen mislukt/.test(x.message));
+  await assert.rejects(cmp(), (x) => x.status === 400 && /vorige keer/.test(x.message));
+  for (const ch of [a, b, c, d, e, f, g]) await call(h.deleteChild, { params: { id: ch.id } });
+  await h.putHoursLogin({ user: fixedUser, repo, env: kenv, body: { agencyId: id, remove: true } });
+  await repo.setAgencyLinks(linksBefore);
+});
