@@ -211,7 +211,8 @@ const MAX_PORTABASE_READS = 25;
 const blockKey = (b) => `${b.start}-${b.end}`;
 const hoursOf = (days) => Object.values(days).flat().reduce((t, b) => t + (toMinutes(b.end) - toMinutes(b.start)) / 60, 0);
 const toMinutes = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
-async function comparePortabase({ user, repo, body, env, now = new Date(), fetchImpl }) {
+// Gedeeld door vergelijken en invullen: controleren, de app-uren verzamelen, inloggen en de registraties van de maand koppelen.
+async function portabaseSetup({ user, repo, body, env, now, fetchImpl }) {
   perm.require(user, 'settings:write');
   const month = v.parseMonth(body && body.month);
   const agencyId = body && typeof body.agencyId === 'string' ? body.agencyId : '';
@@ -241,7 +242,6 @@ async function comparePortabase({ user, repo, body, env, now = new Date(), fetch
     app.set(key, cur);
   }
 
-  // Portabase: inloggen, de lijst met registraties lezen en per contractnummer de registratie van deze maand openen.
   let session;
   try { session = await portabase.openSession({ baseUrl: agency.hoursUrl, username: login.username, password, ...(fetchImpl ? { fetchImpl } : {}) }); }
   catch (e) {
@@ -250,48 +250,119 @@ async function comparePortabase({ user, repo, body, env, now = new Date(), fetch
     if (e.code === 'credentials') await repo.setHoursLogins((await repo.getHoursLogins()).map((l) => (l.agencyId === agencyId ? { ...l, lastTest: { at: now.toISOString(), ok: false, message } } : l)));
     throw new HttpError(502, message);
   }
+  // Koppelen: eerst op contractnummer; lukt dat niet, dan op de naam van het kind (alleen als precies één registratie past).
+  let regs;
+  try { regs = portabase.parseRegistrationList(await session.get('/mijn-uren/urenregistraties')).filter((r) => r.month === month); } catch (e) { portabaseFail(e); }
+  const free = new Set(regs);
+  const pairs = [];
+  for (const a of app.values()) {
+    const r = a.contractNumber && regs.find((x) => x.contractNumber === a.contractNumber && free.has(x));
+    if (r) { free.delete(r); pairs.push({ a, r, by: 'nummer' }); } else pairs.push({ a, r: null });
+  }
+  for (const p of pairs.filter((x) => !x.r)) {
+    const cands = [...free].filter((x) => portabase.sameChild(p.a.childObj, x.childName));
+    if (cands.length === 1) { free.delete(cands[0]); p.r = cands[0]; p.by = 'naam'; } else if (cands.length > 1) p.ambiguous = cands;
+  }
+  const doubtful = new Set(pairs.flatMap((x) => x.ambiguous || []));   // staan al als 'mogelijk' bij een twijfelgeval
+  for (const r of free) if (!doubtful.has(r)) pairs.push({ a: null, r });
+  // Nog geen registratie: het contract in Portabase opzoeken (scherm Nieuwe urenregistratie) om hem te kunnen aanmaken. Ook hier eerst op
+  // contractnummer en anders op naam, alleen contracten die in deze maand lopen, en alleen als er precies één past.
+  let create = null;
+  if (pairs.some((x) => x.a && !x.r && !x.ambiguous)) {
+    try { create = portabase.parseCreateForm(await session.get('/mijn-uren/urenregistraties/toevoegen')); } catch (e) { portabaseFail(e); }
+    const running = create.contracts.filter((c) => (!c.start || c.start <= last) && (!c.end || c.end >= first));
+    for (const p of pairs.filter((x) => x.a && !x.r && !x.ambiguous)) {
+      const byNr = p.a.contractNumber && running.filter((c) => c.contractNumber === p.a.contractNumber);
+      const cands = byNr && byNr.length ? byNr : running.filter((c) => portabase.sameChild(p.a.childObj, c.childName));
+      if (cands.length === 1) p.c = cands[0];
+    }
+  }
+  return { month, agencyId, session, pairs, create };
+}
+const diffsOf = (appDays, pbDays) => {
+  const out = [];
+  for (const date of [...new Set([...Object.keys(appDays), ...Object.keys(pbDays)])].sort()) {
+    const x = (appDays[date] || []).map(blockKey).sort(), y = (pbDays[date] || []).map(blockKey).sort();
+    if (x.join() !== y.join()) out.push({ date, app: x, portabase: y });
+  }
+  return out;
+};
+const portabaseFail = (e) => { if (e instanceof portabase.PortabaseError) throw new HttpError(502, e.message); throw e; };
+
+async function comparePortabase(args) {
+  const { month, agencyId, session, pairs } = await portabaseSetup({ now: new Date(), ...args });
   const results = [];
   try {
-    const regs = portabase.parseRegistrationList(await session.get('/mijn-uren/urenregistraties')).filter((r) => r.month === month);
-    // Koppelen: eerst op contractnummer; lukt dat niet, dan op de naam van het kind (alleen als precies één registratie past).
-    const free = new Set(regs);
-    const pairs = [];
-    for (const a of app.values()) {
-      const r = a.contractNumber && regs.find((x) => x.contractNumber === a.contractNumber && free.has(x));
-      if (r) { free.delete(r); pairs.push({ a, r, by: 'nummer' }); } else pairs.push({ a, r: null });
-    }
-    for (const p of pairs.filter((x) => !x.r)) {
-      const cands = [...free].filter((x) => portabase.sameChild(p.a.childObj, x.childName));
-      if (cands.length === 1) { free.delete(cands[0]); p.r = cands[0]; p.by = 'naam'; } else if (cands.length > 1) p.ambiguous = cands;
-    }
-    const doubtful = new Set(pairs.flatMap((x) => x.ambiguous || []));   // staan al als 'mogelijk' bij een twijfelgeval
-    for (const r of free) if (!doubtful.has(r)) pairs.push({ a: null, r });
     let reads = 0;
     for (const { a, r, by, ambiguous } of pairs) {
       const appDays = a ? a.days : {};
       const row = { contractNumber: r ? r.contractNumber : a.contractNumber || null, appContractNumber: a ? a.contractNumber || null : null, matchedBy: by || null,
-        child: a ? a.childObj.name : (r.childName || null), appHours: a ? hoursOf(appDays) : null, portabaseHours: null, status: '', diffs: [], candidates: (ambiguous || []).map((x) => x.contractNumber) };
+        child: a ? a.childObj.name : (r.childName || null), appHours: a ? hoursOf(appDays) : null, portabaseHours: null, status: '', diffs: [],
+        candidates: (ambiguous || []).map((x) => x.contractNumber), editable: !!(r && r.editable) };
       if (!a) row.status = 'alleen-portabase';
       else if (ambiguous) row.status = 'twijfel';
-      else if (!r) row.status = 'ontbreekt';
+      else if (!r) { row.status = 'ontbreekt'; row.diffs = diffsOf(appDays, {}); if (pairs.find((x) => x.a === a).c) { row.contractNumber = pairs.find((x) => x.a === a).c.contractNumber; row.creatable = true; } }
       else if (!r.editable) row.status = 'verzonden';
       else if (++reads > MAX_PORTABASE_READS) row.status = 'overgeslagen';
       else {
         const reg = portabase.parseRegistration(await session.get(`/mijn-uren/urenregistraties/${r.id}/wijzigen`));
         row.portabaseHours = hoursOf(reg.days);
-        for (const date of [...new Set([...Object.keys(appDays), ...Object.keys(reg.days)])].sort()) {
-          const x = (appDays[date] || []).map(blockKey).sort(), y = (reg.days[date] || []).map(blockKey).sort();
-          if (x.join() !== y.join()) row.diffs.push({ date, app: x, portabase: y });
-        }
+        row.diffs = diffsOf(appDays, reg.days);
         row.status = row.diffs.length ? 'verschil' : 'gelijk';
       }
       results.push(row);
     }
-    results.sort((x, y) => (x.child || '').localeCompare(y.child || '', 'nl') || String(x.contractNumber).localeCompare(String(y.contractNumber)));
-  } catch (e) {
-    if (!(e instanceof portabase.PortabaseError)) throw e;
-    throw new HttpError(502, e.message);
-  }
+  } catch (e) { portabaseFail(e); }
+  results.sort((x, y) => (x.child || '').localeCompare(y.child || '', 'nl') || String(x.contractNumber).localeCompare(String(y.contractNumber)));
+  return { status: 200, jsonBody: { month, agencyId, results } };
+}
+
+// Invullen in Portabase: per gekozen registratie (contractnummer in Portabase) alle dagen van de maand gelijkmaken aan de app en opslaan,
+// zoals Opslaan in Portabase doet (PUT met hours[<datum>][<i>][day|start|end|comment]). Wat alleen in Portabase stond, wordt overschreven;
+// opmerkingen in Portabase blijven staan, notities uit de app gaan niet mee. Daarna wordt de registratie opnieuw gelezen ter controle.
+// Alleen registraties die nog te wijzigen zijn; er wordt nooit verzonden.
+async function fillPortabase(args) {
+  const wanted = args.body && Array.isArray(args.body.contractNumbers) ? args.body.contractNumbers.filter((x) => typeof x === 'string').slice(0, MAX_PORTABASE_READS) : [];
+  if (!wanted.length) throw new HttpError(400, 'Kies welke registraties je wilt invullen.');
+  const { month, agencyId, session, pairs, create } = await portabaseSetup({ now: new Date(), ...args });
+  const results = [];
+  try {
+    for (const nr of wanted) {
+      const p = pairs.find((x) => x.a && !x.ambiguous && ((x.r && x.r.contractNumber === nr) || (!x.r && x.c && x.c.contractNumber === nr)));
+      const row = { contractNumber: nr, child: p ? p.a.childObj.name : null, ok: false, message: '', created: false };
+      results.push(row);
+      if (!p) { row.message = 'Niet gevonden of niet eenduidig gekoppeld (vergelijk opnieuw).'; continue; }
+      if (!p.r) {
+        // Registratie aanmaken zoals Toevoegen in Portabase, en daarna in de lijst opzoeken.
+        if (!create.form) throw new portabase.PortabaseError('unexpected', 'Het formulier om een registratie aan te maken is niet gevonden in Portabase.');
+        const [y, m] = month.split('-').map(Number);
+        await session.send(create.form.action, [['_token', create.form.token], ['year', String(y)], ['month', String(m)], ['contract_id', String(p.c.id)]]);
+        p.r = portabase.parseRegistrationList(await session.get('/mijn-uren/urenregistraties')).find((x) => x.month === month && x.contractNumber === nr) || null;
+        if (!p.r) { row.message = 'Aanmaken in Portabase is niet gelukt (de registratie staat niet in de lijst).'; continue; }
+        row.created = true;
+      }
+      if (!p.r.editable) { row.message = 'Al verzonden in Portabase; wijzigen kan niet meer.'; continue; }
+      const path = `/mijn-uren/urenregistraties/${p.r.id}/wijzigen`;
+      const reg = portabase.parseRegistration(await session.get(path));
+      if (!reg.form) throw new portabase.PortabaseError('unexpected', 'Het formulier om op te slaan is niet gevonden in Portabase.');
+      const outside = Object.keys(p.a.days).filter((d) => !reg.dates.includes(d));
+      if (outside.length) { row.message = `De app heeft uren op dagen die niet in deze registratie staan (${outside.join(', ')}); niets ingevuld.`; continue; }
+      const fields = [['_method', 'PUT'], ['_token', reg.form.token]];
+      for (const date of reg.dates) {
+        const blocks = [...(p.a.days[date] || [])].sort((x, y) => x.start.localeCompare(y.start));
+        const list = blocks.length ? blocks : [{ start: '', end: '' }];
+        list.forEach((b, i) => {
+          const key = `hours[${date}][${i}]`;
+          fields.push([`${key}[day]`, date], [`${key}[start]`, b.start], [`${key}[end]`, b.end], [`${key}[comment]`, (reg.comments[date] || [])[i] || '']);
+        });
+      }
+      await session.send(reg.form.action, fields);
+      const after = portabase.parseRegistration(await session.get(path));
+      const left = diffsOf(p.a.days, after.days);
+      row.ok = !left.length;
+      row.message = row.ok ? `${row.created ? 'Aangemaakt, ingevuld' : 'Ingevuld'} en opgeslagen in Portabase (niet verzonden).` : `Opgeslagen, maar ${left.length} ${left.length === 1 ? 'dag is' : 'dagen zijn'} nog anders dan in de app; kijk in Portabase.`;
+    }
+  } catch (e) { portabaseFail(e); }
   return { status: 200, jsonBody: { month, agencyId, results } };
 }
 
@@ -709,4 +780,4 @@ async function deleteAccount({ user, repo, params }) {
   return { status: 204 };
 }
 
-module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin, testHoursLogin, comparePortabase };
+module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin, testHoursLogin, comparePortabase, fillPortabase };
