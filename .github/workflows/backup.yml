@@ -4,17 +4,21 @@ name: Back-up en herstel (tabellen)
 # Een back-up verandert niets aan de bestaande gegevens: de kopieën staan in aparte tabellen "bak<tijdstip><naam>" in hetzelfde
 # storage account, met een controle dat elke kopie gelijk is aan de bron. Sessies en inlogpogingen worden niet meegenomen.
 # Voor production vraagt GitHub om goedkeuring, net als bij een deploy.
-# Elke nacht draait er ook een automatische back-up van production (omschrijving "automatisch"), waarna automatische back-ups ouder
+# Elke dag draait er ook een automatische back-up van production (omschrijving "automatisch"), waarna automatische back-ups ouder
 # dan de nieuwste 35 worden opgeruimd. Handmatige back-ups en veiligheidskopieën van een herstel worden nooit opgeruimd.
+# GitHub start geplande runs alleen als er plek is: vaak uren later, en soms helemaal niet. Daarom staan er drie tijdstippen; de job
+# "check" slaat de back-up over als er die dag (UTC) al een geplande run is geslaagd, zodat er normaal één per dag is.
 on:
   schedule:
     - cron: '17 2 * * *'
+    - cron: '17 9 * * *'
+    - cron: '17 16 * * *'
   workflow_dispatch:
     inputs:
       environment:
-        description: Omgeving
+        description: Omgeving. production-backup = production via de omgeving van de nachtelijke back-up (zonder goedkeuring), om die te testen; alleen backup en list
         type: choice
-        options: [test, production]
+        options: [test, production, production-backup]
         default: test
       action:
         description: backup = nieuwe back-up, list = overzicht, prune = oude automatische back-ups opruimen (houdt de nieuwste 35), restore = alles terugzetten, organisaties = welke administraties in een back-up staan (backup_id), restore-organisatie = één administratie terugzetten of als kopie ernaast zetten (backup_id, organisation, eventueel target), plan-organisaties = voorbeeld van de overstap naar organisaties (alleen lezen)
@@ -51,17 +55,45 @@ permissions:
   contents: read
 
 concurrency:
-  group: backup-${{ inputs.environment || 'production' }}
+  group: backup-${{ (inputs.environment == 'production-backup' && 'production') || inputs.environment || 'production' }}
   cancel-in-progress: false
 
 jobs:
-  run:
+  # Alleen bij een geplande run: is er vandaag (UTC) al een geplande back-up geslaagd? Dan hoeft deze niet meer. Lukt de controle niet,
+  # dan gaat de back-up gewoon door (liever twee dan geen).
+  check:
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
-    # De nachtelijke run gebruikt een eigen omgeving zonder vereiste goedkeuring (zie README); handmatige runs gebruiken de gekozen omgeving.
+    permissions:
+      actions: read
+    outputs:
+      done: ${{ steps.today.outputs.done }}
+    steps:
+      - id: today
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          today=$(date -u +%F)
+          n=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/backup.yml/runs?event=schedule&status=success&created=%3E%3D${today}&per_page=1" --jq '.total_count' || echo 0)
+          if [ "${n:-0}" -gt 0 ]; then echo "Vandaag is er al een geplande back-up geslaagd; deze run slaat hem over." | tee -a "$GITHUB_STEP_SUMMARY"; echo "done=true" >> "$GITHUB_OUTPUT"; else echo "done=false" >> "$GITHUB_OUTPUT"; fi
+
+  run:
+    needs: check
+    if: always() && (github.event_name != 'schedule' || needs.check.outputs.done != 'true')
+    runs-on: ubuntu-latest
+    # De geplande run gebruikt een eigen omgeving zonder vereiste goedkeuring (zie README); handmatige runs gebruiken de gekozen omgeving.
+    # production-backup is dezelfde productie-opslag, dus de resourcegroep is die van production.
     environment: ${{ github.event_name == 'schedule' && 'production-backup' || inputs.environment }}
     env:
-      RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP || format('gastouder-{0}-rg', inputs.environment || 'production') }}
+      RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP || format('gastouder-{0}-rg', (inputs.environment == 'production-backup' && 'production') || inputs.environment || 'production') }}
     steps:
+      # production-backup vraagt geen goedkeuring; daarom mag je er handmatig alleen een back-up mee maken of de lijst bekijken.
+      - name: Opdracht toegestaan?
+        if: github.event_name != 'schedule' && inputs.environment == 'production-backup' && inputs.action != 'backup' && inputs.action != 'list'
+        run: |
+          echo "::error::Met production-backup kun je alleen backup en list draaien. Kies production voor de andere opdrachten (met goedkeuring)."
+          exit 1
+
       - uses: actions/checkout@v5
 
       - uses: azure/login@v3
@@ -88,7 +120,7 @@ jobs:
           TARGET: ${{ inputs.target }}
           APPLY: ${{ inputs.apply }}
           REPLACE: ${{ inputs.replace }}
-          ENVIRONMENT: ${{ inputs.environment || 'production' }}
+          ENVIRONMENT: ${{ inputs.environment || 'production-backup' }}
           ALLOWED_USERS: ${{ vars.ALLOWED_USERS }}
         run: |
           set -euo pipefail
