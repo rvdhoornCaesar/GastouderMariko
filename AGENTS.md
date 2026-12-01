@@ -23,8 +23,8 @@ Gastouder Uren is een web-app waarin een gastouder haar uren registreert; de eig
 - Opslag: Azure Table Storage. De gegevens van een administratie (organisatie) staan onder haar eigen PartitionKey in `children`, `entries` en `settings`; ga altijd via `repo.forInstance(id)`.
 - Back-ups: `backend/scripts/backup*.js`, workflow `.github/workflows/backup.yml` (nachtelijk, herstel per administratie).
 
-## Openstaand (stand 1 december 2026)
-- **Nachtelijke back-up faalt bij `azure/login`** (`ValueError: Unable to g…` van de Azure CLI), waarschijnlijk door een ongeldige `AZURE_TENANT_ID` in de GitHub-environment `production-backup`. Controleer de drie secrets en de federated credential (`environment:production-backup`). Er is nog geen handmatige test voor die environment.
+## Openstaand (stand 1 december 2026, middag)
+- **Nachtelijke back-up:** hersteld op 1 december 2026 (tenant-ID, federated credential met het nieuwe subject en `AZURE_RESOURCE_GROUP` in `production-backup`; zie README). Draait nu drie keer per dag en slaat over als er die dag al een is geslaagd; handmatig te testen met omgeving `production-backup` (alleen `backup` en `list`). Controleer de eerste dagen of de geplande runs groen zijn.
 - **Overlappende Bibaloe-aansluiting** in de productiegegevens: de gebruiker moet die zelf corrigeren bij Instellingen.
 - **Regel maximaal 2 gastouderbureaus:** de ingangsdatum (vermoedelijk 1 juli 2026) is niet geverifieerd in het Staatsblad.
 - **Collega-gastouder onboarden** via Admin → Organisaties.
