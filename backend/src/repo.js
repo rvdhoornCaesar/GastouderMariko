@@ -138,6 +138,19 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
       try { await (await table('throttle')).deleteEntity('throttle', key); } catch (e) { if (e.statusCode !== 404) throw e; }
     },
 
+    // Wachtwoord vergeten: resetcodes (alleen de hash, kort geldig) en een teller per adres tegen te veel aanvragen. In de tabel throttle,
+    // net als de inlogpogingen: kortlevend en niet in de back-ups.
+    async saveResetToken(hash, { email, expiresAt }) {
+      await (await table('throttle')).upsertEntity({ partitionKey: 'pwreset', rowKey: hash, email, expiresAt }, 'Replace');
+    },
+    async getResetToken(hash) {
+      try { const r = await (await table('throttle')).getEntity('pwreset', hash); return { email: r.email, expiresAt: r.expiresAt }; } catch (e) { if (e.statusCode === 404) return null; throw e; }
+    },
+    async deleteResetTokensOf(email) {
+      const t = await table('throttle');
+      for (const r of await collect(t.listEntities({ queryOptions: { filter: `PartitionKey eq 'pwreset'` } }))) if (r.email === email) await t.deleteEntity('pwreset', r.rowKey);
+    },
+
     // Microsoft-identiteiten: gehasht userId van Static Web Apps -> e-mailadres (zie auth.js, voor als het adres afgeschermd binnenkomt).
     async getIdentity(key) {
       try { return (await (await table('identities')).getEntity('identities', key)).email; } catch (e) { if (e.statusCode === 404) return null; throw e; }

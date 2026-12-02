@@ -268,6 +268,25 @@
     <button class="btn" style="margin-top:10px">Inloggen</button>
     <p class="hint" style="margin-top:14px" id="loginMsHint">Of log in met je Microsoft-account:</p>
     <a class="btn secondary" id="loginMs" href="/.auth/login/aad?post_login_redirect_uri=/" style="display:inline-block;text-decoration:none;padding:10px 16px">Inloggen met Microsoft</a>
+    <p style="margin-top:14px" id="forgotLinkWrap" hidden><button type="button" class="link" id="forgotLink" style="color:var(--accent);padding:0;text-decoration:underline">Wachtwoord vergeten?</button></p>
+  </form>
+  <form class="card" id="forgotForm" hidden>
+    <h2>Wachtwoord vergeten</h2>
+    <p class="hint">Vul het e-mailadres van je account in. Hoort het bij een account in deze app, dan krijg je een mail met een link om een nieuw wachtwoord te kiezen. Log je in met Microsoft? Dan regel je je wachtwoord bij Microsoft.</p>
+    <label for="forgotEmail">E-mailadres</label>
+    <input type="email" id="forgotEmail" autocomplete="username" required>
+    <div class="err" id="forgotErr"></div><div class="ok" id="forgotOk"></div>
+    <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap"><button class="btn" id="forgotSend">Link versturen</button><button type="button" class="btn secondary" id="forgotBack">Terug naar inloggen</button></div>
+  </form>
+  <form class="card" id="resetForm" hidden>
+    <h2>Nieuw wachtwoord kiezen</h2>
+    <label for="resetPw">Nieuw wachtwoord</label>
+    <input type="password" id="resetPw" autocomplete="new-password" required minlength="12">
+    <label for="resetPw2" style="margin-top:8px">Nieuw wachtwoord nog eens</label>
+    <input type="password" id="resetPw2" autocomplete="new-password" required minlength="12">
+    <p class="hint" style="margin-top:6px">Minimaal 12 tekens. Een zin van een paar woorden werkt prima. Na het opslaan ben je op alle apparaten uitgelogd; staat tweestapsverificatie aan, dan blijft die gewoon nodig.</p>
+    <div class="err" id="resetErr"></div>
+    <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap"><button class="btn">Wachtwoord opslaan</button><button type="button" class="btn secondary" id="resetBack">Terug naar inloggen</button></div>
   </form>
 </main>
 
@@ -801,7 +820,7 @@
     document.querySelector('nav').hidden = id !== 'app';
     $('logout').hidden = id === 'login';
   }
-  function showLogin() { showOnly('login'); $('user').textContent = ''; $('loginPw').value = ''; }
+  function showLogin() { showOnly('login'); $('user').textContent = ''; $('loginPw').value = ''; if (typeof showLoginPart === 'function') showLoginPart('login'); checkForgotAvailable(); }
   function showPwChange(forced) {
     showOnly('pwchange');
     $('pwIntro').hidden = !forced; $('pwCancel').hidden = forced;
@@ -2791,6 +2810,42 @@
       if (mfaTicket && /verlopen|Te veel/.test(e.message)) resetLoginForm();
     }
   });
+  // --- Wachtwoord vergeten (lokale accounts): aanvragen per mail, en een nieuw wachtwoord kiezen via de link (?reset=...).
+  const publicPost = async (path, body) => {
+    const r = await fetch('/api/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' }, body: JSON.stringify(body) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || `Er ging iets mis (${r.status}).`);
+    return data;
+  };
+  function showLoginPart(part) {   // 'login', 'forgot' of 'reset'
+    $('loginForm').hidden = part !== 'login'; $('forgotForm').hidden = part !== 'forgot'; $('resetForm').hidden = part !== 'reset';
+  }
+  async function checkForgotAvailable() {
+    try { const r = await fetch('/api/auth/password-reset'); $('forgotLinkWrap').hidden = !(r.ok && (await r.json()).available); } catch (e) { $('forgotLinkWrap').hidden = true; }
+  }
+  $('forgotLink').addEventListener('click', () => {
+    $('forgotEmail').value = $('loginEmail').value; $('forgotErr').textContent = ''; $('forgotOk').textContent = ''; $('forgotSend').disabled = false;
+    showLoginPart('forgot'); $('forgotEmail').focus();
+  });
+  $('forgotBack').addEventListener('click', () => showLoginPart('login'));
+  $('forgotForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault(); $('forgotErr').textContent = ''; $('forgotOk').textContent = '';
+    try { const r = await publicPost('auth/forgot-password', { email: $('forgotEmail').value }); $('forgotOk').textContent = r.message; $('forgotSend').disabled = true; }
+    catch (e) { $('forgotErr').textContent = e.message; }
+  });
+  let resetToken = null;
+  $('resetBack').addEventListener('click', () => { resetToken = null; history.replaceState(null, '', location.pathname); showLoginPart('login'); });
+  $('resetForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault(); $('resetErr').textContent = '';
+    if ($('resetPw').value !== $('resetPw2').value) { $('resetErr').textContent = 'De twee wachtwoorden zijn niet gelijk.'; return; }
+    try {
+      await publicPost('auth/reset-password', { token: resetToken, password: $('resetPw').value });
+      resetToken = null; history.replaceState(null, '', location.pathname); $('resetForm').reset();
+      showLoginPart('login'); toast('Je wachtwoord is gewijzigd. Log in met je nieuwe wachtwoord.');
+      $('loginEmail').focus();
+    } catch (e) { $('resetErr').textContent = e.message; }
+  });
+
   let mfaTicket = null;
   function resetLoginForm() {
     mfaTicket = null;
@@ -2918,7 +2973,10 @@
     box.innerHTML = `${html}<button class="btn secondary small" id="orgTempClose" style="margin-top:6px">Sluiten</button>`;
     $('orgTempClose').onclick = () => { box.hidden = true; box.innerHTML = ''; };
   }
-  const managerMsg = (m) => !m ? '' : m.tempPassword
+  const ROLE_NL = { beheerder: 'beheerder', gebruiker: 'gebruiker' };
+  const managerMsg = (m) => !m ? '' : m.alreadyMember
+    ? `<p class="hint"><strong>${esc(m.email)}</strong> ${m.previousRole === 'beheerder' ? 'was al beheerder van deze organisatie; er is niets veranderd.' : `was al lid van deze organisatie (als ${esc(ROLE_NL[m.previousRole] || m.previousRole || 'lid')}) en is nu beheerder.`}</p>`
+    : m.tempPassword
     ? `<p class="hint">Tijdelijk wachtwoord voor <strong>${esc(m.email)}</strong>. Geef dit door en sluit deze melding; het wordt hierna niet meer getoond.</p><p style="font-size:1.3rem;font-family:monospace;margin:6px 0">${esc(m.tempPassword)}</p>`
     : m.login === 'lokaal' || m.existing ? `<p class="hint"><strong>${esc(m.email)}</strong> is toegevoegd${m.existing ? ' en had al een account: de persoon logt in met het eigen wachtwoord' : ''}.</p>`
       : `<p class="hint"><strong>${esc(m.email)}</strong> is toegevoegd en logt in met een Microsoft-account.</p>`;
@@ -3179,6 +3237,9 @@
     $('day').value = iso(new Date());
     $('month').value = iso(new Date()).slice(0, 7);
     $('start').value = '08:00'; $('end').value = '17:00';
+    // Via de link uit de mail (?reset=...): eerst een nieuw wachtwoord kiezen, voordat er iets anders gebeurt.
+    const resetParam = new URLSearchParams(location.search).get('reset');
+    if (resetParam) { resetToken = resetParam; showOnly('login'); showLoginPart('reset'); $('resetPw').focus(); return; }
     // 1. Lokale sessie (cookie)?  2. Microsoft-login (Static Web Apps)?  3. Anders het inlogscherm.
     try {
       const r = await fetchMe('/api/me');

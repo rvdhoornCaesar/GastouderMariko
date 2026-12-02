@@ -12,6 +12,11 @@ on:
         required: false
         type: string
         default: ''
+      email_domain:
+        description: Eigen maildomein voor de afzender noreply@ (leeg = alleen een domein van Azure); alleen als ENABLE_EMAIL=true
+        required: false
+        type: string
+        default: ''
 
 permissions:
   id-token: write
@@ -42,6 +47,10 @@ jobs:
         env:
           ALLOWED_USERS: ${{ vars.ALLOWED_USERS }}
           ENVIRONMENT: ${{ inputs.environment }}
+          DOMAIN: ${{ inputs.domain }}
+          ENABLE_EMAIL: ${{ vars.ENABLE_EMAIL == 'true' && 'true' || 'false' }}
+          EMAIL_DOMAIN: ${{ inputs.email_domain }}
+          EMAIL_DOMAIN_VERIFIED: ${{ vars.EMAIL_DOMAIN_VERIFIED == 'true' && 'true' || 'false' }}
         run: |
           if [ -z "$ALLOWED_USERS" ]; then echo "::error::Stel de variabele ALLOWED_USERS in voor environment $ENVIRONMENT."; exit 1; fi
           if [ "$(az group exists -n "$RESOURCE_GROUP")" != "true" ]; then az group create -n "$RESOURCE_GROUP" -l "$LOCATION" -o none; fi
@@ -54,9 +63,27 @@ jobs:
           fi
           if [ "${#TOTP_KEY}" -lt 32 ]; then TOTP_KEY=$(openssl rand -base64 32); echo "Nieuwe TOTP_KEY aangemaakt voor $ENVIRONMENT."; fi
           echo "::add-mask::$TOTP_KEY"
+          # E-mail (wachtwoord vergeten): pas aan met de GitHub-variabele ENABLE_EMAIL=true (eerst de resourceprovider Microsoft.Communication
+          # registreren); het eigen maildomein wordt gekoppeld zodra EMAIL_DOMAIN_VERIFIED=true (na de DNS-records en Verifiëren in de portal).
+          app_url=""; if [ -n "$DOMAIN" ]; then app_url="https://$DOMAIN"; fi
           out=$(az deployment group create -g "$RESOURCE_GROUP" -f infra/main.bicep \
                   -p allowedUsers="$ALLOWED_USERS" totpKey="$TOTP_KEY" environmentName="$ENVIRONMENT" location="$LOCATION" \
+                     enableEmail="$ENABLE_EMAIL" emailDomain="$EMAIL_DOMAIN" emailDomainVerified="$EMAIL_DOMAIN_VERIFIED" appUrl="$app_url" \
                   --query properties.outputs -o json)
+          if [ "$ENABLE_EMAIL" = "true" ]; then
+            {
+              echo "### E-mail ($ENVIRONMENT)"
+              echo "Afzender: \`$(jq -r '.mailFrom.value' <<<"$out")\`"
+              if [ -n "$EMAIL_DOMAIN" ] && [ "$EMAIL_DOMAIN_VERIFIED" != "true" ]; then
+                echo ""
+                echo "Zet deze DNS-records bij het domein \`$EMAIL_DOMAIN\`, klik daarna in de portal op Verifiëren (Email Communication Service → Domeinen inrichten → $EMAIL_DOMAIN) en zet in GitHub de variabele EMAIL_DOMAIN_VERIFIED=true:"
+                echo ""
+                echo "| Soort | Type | Naam | Waarde |"
+                echo "|---|---|---|---|"
+                jq -r '.emailDnsRecords.value | to_entries[] | "| \(.key) | \(.value.type) | \(.value.name) | \(.value.value) |"' <<<"$out"
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
           {
             echo "static_web_app=$(jq -r .staticWebAppName.value <<<"$out")"
             echo "frontend_url=$(jq -r .frontendUrl.value <<<"$out")"

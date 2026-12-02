@@ -50,7 +50,7 @@ async function addManager(repo, org, emailRaw, login, now) {
   }
   const member = await repo.getMembership(org.id, email);
   await repo.saveMembership({ orgId: org.id, email, role: 'beheerder', createdAt: member ? member.createdAt : now.toISOString(), source: 'platformbeheer' });
-  return { email, tempPassword, existing, login, alreadyMember: !!member };
+  return { email, tempPassword, existing, login, alreadyMember: !!member, previousRole: member ? member.role : null };
 }
 const parseLogin = (v_) => (v_ === 'lokaal' ? 'lokaal' : 'microsoft');
 
