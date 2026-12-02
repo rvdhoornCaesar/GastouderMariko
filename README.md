@@ -5,13 +5,13 @@ Online urenregistratie voor gastouder Mariko: meerdere kinderen, per kind meerde
 ```
 frontend/   Statische site (vanilla HTML/JS) + staticwebapp.config.json (routes: Microsoft-login voor `/api/ms/*`)
 backend/    Azure Functions-code (Node.js 22, v4-model) met Azure Table Storage; draait als managed functions in de Static Web App
-infra/      Bicep: Static Web App (Free) + Storage
+infra/      Bicep: Static Web App (test Free, production Standard) + Storage
 ```
 
 ## Architectuur
 
 - **Frontend:** Azure Static Web App. De pagina is openbaar (het inlogscherm); alle gegevens zitten achter de API, die inloggen vereist: Microsoft (Entra ID, `/api/ms/*`) of een lokaal account (`/api/*`, zie hieronder).
-- **Backend:** de Functions-code uit `backend/` draait als *managed functions* binnen dezelfde Static Web App (Free-tier). De frontend roept `/api/...` aan; Static Web App stuurt de ingelogde gebruiker mee en de pipeline levert de API vooraf gebouwd aan (`api/`, zonder tests en dev-dependencies).
+- **Backend:** de Functions-code uit `backend/` draait als *managed functions* binnen dezelfde Static Web App (test op Free, production op Standard). De frontend roept `/api/...` aan; Static Web App stuurt de ingelogde gebruiker mee en de pipeline levert de API vooraf gebouwd aan (`api/`, zonder tests en dev-dependencies).
 - **Toegang:** iedereen met een Microsoft-account kan inloggen, maar de API laat alleen toegestane e-mailadressen toe: de *beheerders* uit de app-setting `ALLOWED_USERS` (kunnen nooit buitengesloten worden) plus de gebruikers die in de app bij *Instellingen* zijn toegevoegd. Zijn beide lijsten leeg, dan komt niemand erin.
 - **Opslag:** Azure Table Storage, tabellen `children` (kind + contracten) en `entries` (uren, `RowKey` = `JJJJ-MM-DD_id`). Alle toegestane gebruikers van een omgeving delen dezelfde gegevens (`PartitionKey` is altijd `main`). Ook de instellingen (tabel `settings`) staan hier.
 
@@ -75,7 +75,7 @@ De pipeline (`.github/workflows/deploy.yml`, hergebruikt `_deploy.yml`):
 push naar main → tests → deploy test → (goedkeuring) → deploy production
 ```
 
-Bij elke deploy worden de resources uit `infra/main.bicep` aangemaakt of bijgewerkt, daarna gaan de frontend en de API (managed functions) erheen. Inloggen bij Azure gaat via OIDC; er zijn geen wachtwoorden of publish profiles. Handmatig starten kan via *Actions → Deploy → Run workflow*; standaard rolt dat alleen naar **test** uit (vink `only_test` uit om ook production te doen). Zo kun je ook een branch op test uitproberen.
+Bij elke deploy worden de resources uit `infra/main.bicep` aangemaakt of bijgewerkt, daarna gaan de frontend en de API (managed functions) erheen. Inloggen bij Azure gaat via OIDC; er zijn geen wachtwoorden of publish profiles. Handmatig starten kan via *Actions → Deploy → Run workflow*; standaard rolt dat alleen naar **test** uit (vink `only_test` uit om ook production te doen). Bij een storing op test (bijvoorbeeld *Failed to deploy the Azure Functions* op het Free-plan) kun je met `skip_test` (en `only_test` uit) test overslaan en direct naar production uitrollen; de goedkeuring voor production blijft nodig. Zo kun je ook een branch op test uitproberen.
 
 **Eenmalige set-up** (zodra je de subscription hebt):
 
@@ -271,7 +271,7 @@ Alle gegevens staan in Azure Table Storage (één storage account per omgeving).
 
 ### Kosten en aandachtspunten
 
-- Static Web App **Free** met managed functions kost niets, ook niet voor twee omgevingen; het storage-account kost bij dit gebruik centen per maand. Grenzen van Free: 100 GB bandwidth per maand, alleen HTTP-triggers, geen VNet. Test kun je tussendoor verwijderen (resource group weggooien); de pipeline maakt hem bij de volgende run opnieuw aan.
+- **Hostingabonnement:** test draait op **Free** (kost niets), production op **Standard** (ca. € 9 per maand, met SLA); in te stellen per omgeving met `sku:` in `.github/workflows/deploy.yml` (Bicep-parameter `staticWebAppSku`). Aanleiding: op 2 december 2026 startte de API (managed functions) op beide Free-apps niet meer (503 *The service is unavailable*) en faalde opnieuw uitrollen met *Failed to deploy the Azure Functions*, een bekend platformprobleem van managed functions op Free (GitHub Azure/static-web-apps #1819, #1808). Zet je production in de portal handmatig om, zet het dan ook hier, anders zet de volgende deploy hem terug. Free met managed functions kost niets; het storage-account kost bij dit gebruik centen per maand. Grenzen van Free: 100 GB bandwidth per maand, alleen HTTP-triggers, geen VNet. Test kun je tussendoor verwijderen (resource group weggooien); de pipeline maakt hem bij de volgende run opnieuw aan.
 - De vooraf ingestelde Microsoft-login van Static Web Apps accepteert werk- en schoolaccounts (Entra ID). Heeft Mariko alleen een persoonlijk Microsoft-account, dan is een eigen app-registratie nodig (custom auth provider).
 - De Bicep-template en de deploy-pipeline zijn niet tegen een echte Azure-omgeving uitgevoerd; controleer na de eerste deploy of `/api/children` ingelogd werkt en uitgelogd een 401 geeft.
 
