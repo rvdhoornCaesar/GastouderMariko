@@ -10,10 +10,6 @@ on:
         description: Alleen naar test uitrollen (niet naar production)
         type: boolean
         default: true
-      skip_test:
-        description: Test overslaan en direct naar production (alleen bij een storing op test; goedkeuring blijft nodig)
-        type: boolean
-        default: false
 
 permissions:
   id-token: write
@@ -37,20 +33,17 @@ jobs:
 
   deploy-test:
     needs: test
-    if: github.event_name == 'push' || !inputs.skip_test
     uses: ./.github/workflows/_deploy.yml
     with:
       environment: test
       domain: test.gastouderuren.nl
     secrets: inherit
 
-  # Normaal pas na een geslaagde test-deploy; bij een handmatige run met skip_test (storing op test) zonder test-deploy.
   deploy-production:
-    needs: [test, deploy-test]
-    if: always() && needs.test.result == 'success' && (github.event_name == 'push' || !inputs.only_test) && (needs.deploy-test.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.skip_test))
+    needs: deploy-test
+    if: github.event_name == 'push' || !inputs.only_test
     uses: ./.github/workflows/_deploy.yml
     with:
       environment: production
       domain: invullen.gastouderuren.nl
-      sku: Standard
     secrets: inherit

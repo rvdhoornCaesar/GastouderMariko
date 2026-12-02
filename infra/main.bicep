@@ -11,10 +11,6 @@ param environmentName string = 'test'
 @description('Regio. Static Web Apps ondersteunt maar enkele regio\'s, o.a. westeurope.')
 param location string = 'westeurope'
 
-@description('Hostingabonnement van de Static Web App: Free of Standard (ca. € 9 per maand; met SLA). Per omgeving in .github/workflows/deploy.yml.')
-@allowed(['Free', 'Standard'])
-param staticWebAppSku string = 'Free'
-
 @description('Komma-gescheiden e-mailadressen (Microsoft-account) die de app mogen gebruiken.')
 param allowedUsers string
 
@@ -64,12 +60,12 @@ resource insights 'Microsoft.Insights/components@2020-02-02' = {
   }
 }
 
-// Managed functions (de API uit backend/ draait binnen de Static Web App); plan Free of Standard via staticWebAppSku.
-// Een eigen Function App koppelen kan alleen met Standard: Function App + linkedBackends toevoegen (zie README).
+// Free-tier met managed functions (de API uit backend/ draait binnen de Static Web App).
+// Upgraden naar een eigen Function App: SKU naar Standard, Function App + linkedBackends toevoegen (zie README).
 resource swa 'Microsoft.Web/staticSites@2023-12-01' = {
   name: '${prefix}-web-${suffix}'
   location: location
-  sku: { name: staticWebAppSku, tier: staticWebAppSku }
+  sku: { name: 'Free', tier: 'Free' }
   properties: {}
 }
 
