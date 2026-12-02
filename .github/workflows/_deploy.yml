@@ -12,6 +12,11 @@ on:
         required: false
         type: string
         default: ''
+      sku:
+        description: Hostingabonnement van de Static Web App (Free of Standard)
+        required: false
+        type: string
+        default: Free
 
 permissions:
   id-token: write
@@ -55,7 +60,7 @@ jobs:
           if [ "${#TOTP_KEY}" -lt 32 ]; then TOTP_KEY=$(openssl rand -base64 32); echo "Nieuwe TOTP_KEY aangemaakt voor $ENVIRONMENT."; fi
           echo "::add-mask::$TOTP_KEY"
           out=$(az deployment group create -g "$RESOURCE_GROUP" -f infra/main.bicep \
-                  -p allowedUsers="$ALLOWED_USERS" totpKey="$TOTP_KEY" environmentName="$ENVIRONMENT" location="$LOCATION" \
+                  -p allowedUsers="$ALLOWED_USERS" totpKey="$TOTP_KEY" environmentName="$ENVIRONMENT" location="$LOCATION" staticWebAppSku="${{ inputs.sku }}" \
                   --query properties.outputs -o json)
           {
             echo "static_web_app=$(jq -r .staticWebAppName.value <<<"$out")"
