@@ -11,6 +11,18 @@ param environmentName string = 'test'
 @description('Regio. Static Web Apps ondersteunt maar enkele regio\'s, o.a. westeurope.')
 param location string = 'westeurope'
 
+@description('E-mail (wachtwoord vergeten) via Azure Communication Services. Eerst de resourceprovider Microsoft.Communication registreren; in de pipeline aan met de GitHub-variabele ENABLE_EMAIL=true.')
+param enableEmail bool = false
+
+@description('Eigen maildomein (bijvoorbeeld gastouderuren.nl; leeg = alleen een domein van Azure, zonder DNS).')
+param emailDomain string = ''
+
+@description('Is het eigen maildomein geverifieerd (DNS-records gezet en op Verifiëren geklikt)? Pas dan wordt het gekoppeld en gaat de mail van noreply@<domein>. In de pipeline met EMAIL_DOMAIN_VERIFIED=true.')
+param emailDomainVerified bool = false
+
+@description('Adres van de app voor de links in mails (https://...). Leeg = de standaard-hostnaam van de Static Web App.')
+param appUrl string = ''
+
 @description('Komma-gescheiden e-mailadressen (Microsoft-account) die de app mogen gebruiken.')
 param allowedUsers string
 
@@ -69,6 +81,38 @@ resource swa 'Microsoft.Web/staticSites@2023-12-01' = {
   properties: {}
 }
 
+// --- E-mail (Azure Communication Services). Een domein van Azure werkt meteen; een eigen domein pas na verificatie via DNS, daarna wordt
+// het gekoppeld en de afzender. Resources met location 'global' en data in Europa.
+var useOwnDomain = enableEmail && !empty(emailDomain)
+resource emailService 'Microsoft.Communication/emailServices@2023-04-01' = if (enableEmail) {
+  name: '${prefix}-mail-${suffix}'
+  location: 'global'
+  properties: { dataLocation: 'Europe' }
+}
+resource azureDomain 'Microsoft.Communication/emailServices/domains@2023-04-01' = if (enableEmail) {
+  parent: emailService
+  name: 'AzureManagedDomain'
+  location: 'global'
+  properties: { domainManagement: 'AzureManaged', userEngagementTracking: 'Disabled' }
+}
+resource ownDomain 'Microsoft.Communication/emailServices/domains@2023-04-01' = if (useOwnDomain) {
+  parent: emailService
+  name: empty(emailDomain) ? 'geen' : emailDomain
+  location: 'global'
+  properties: { domainManagement: 'CustomerManaged', userEngagementTracking: 'Disabled' }
+}
+resource noreply 'Microsoft.Communication/emailServices/domains/senderUsernames@2023-04-01' = if (useOwnDomain) {
+  parent: ownDomain
+  name: 'noreply'
+  properties: { username: 'noreply', displayName: 'Gastouder Uren' }
+}
+resource communication 'Microsoft.Communication/communicationServices@2023-04-01' = if (enableEmail) {
+  name: '${prefix}-acs-${suffix}'
+  location: 'global'
+  properties: { dataLocation: 'Europe', linkedDomains: useOwnDomain && emailDomainVerified ? [azureDomain.id, ownDomain.id] : [azureDomain.id] }
+}
+var mailFrom = !enableEmail ? '' : (useOwnDomain && emailDomainVerified ? 'noreply@${emailDomain}' : 'DoNotReply@${azureDomain!.properties.mailFromSenderDomain}')
+
 resource appSettings 'Microsoft.Web/staticSites/config@2023-12-01' = {
   parent: swa
   name: 'appsettings'
@@ -77,9 +121,15 @@ resource appSettings 'Microsoft.Web/staticSites/config@2023-12-01' = {
     ALLOWED_USERS: allowedUsers
     TOTP_KEY: totpKey
     APPLICATIONINSIGHTS_CONNECTION_STRING: insights.properties.ConnectionString
+    ACS_CONNECTION: enableEmail ? communication!.listKeys().primaryConnectionString : ''
+    MAIL_FROM: mailFrom
+    APP_URL: empty(appUrl) ? 'https://${swa.properties.defaultHostname}' : appUrl
   }
 }
 
 output frontendUrl string = 'https://${swa.properties.defaultHostname}'
 output staticWebAppName string = swa.name
 output appInsightsName string = insights.name
+output mailFrom string = mailFrom
+@description('DNS-records om het eigen maildomein te verifiëren (Domain, SPF, DKIM, DKIM2, DMARC); leeg zonder eigen domein.')
+output emailDnsRecords object = useOwnDomain ? ownDomain!.properties.verificationRecords : {}

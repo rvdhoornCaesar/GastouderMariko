@@ -46,4 +46,5 @@ jobs:
     with:
       environment: production
       domain: invullen.gastouderuren.nl
+      email_domain: gastouderuren.nl
     secrets: inherit

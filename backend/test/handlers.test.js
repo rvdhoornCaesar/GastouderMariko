@@ -1353,3 +1353,72 @@ test('naam bij het toevoegen van een gebruiker: wordt de beginnaam, de persoon k
   assert.equal(await prefsName('naam-nieuw@voorbeeld.nl'), 'Cas Cor');
   await call(h.putUsers, { body: { users: before } });
 });
+
+test('wachtwoord vergeten: mail met link, code één keer en kort geldig, altijd dezelfde melding, nooit het wachtwoord terug', async () => {
+  const mailEnv = { ...env, ACS_CONNECTION: 'endpoint=https://test.communication.azure.com/;accesskey=' + Buffer.from('geheim').toString('base64'), MAIL_FROM: 'noreply@voorbeeld.nl', APP_URL: 'https://app.voorbeeld.nl/' };
+  const sent = [];
+  const sendMailImpl = async (m) => { sent.push(m); };
+  const forgot = (email, now = new Date('2027-05-01T10:00:00Z'), e = mailEnv) => h.forgotPassword({ repo, env: e, body: { email }, now, sendMailImpl });
+  // niet ingesteld: duidelijke melding
+  assert.equal((await h.passwordResetInfo({ env })).jsonBody.available, false);
+  assert.equal((await h.passwordResetInfo({ env: mailEnv })).jsonBody.available, true);
+  await assert.rejects(forgot('reset@voorbeeld.nl', undefined, env), (x) => x.status === 503);
+  // account aanmaken
+  const { tempPassword } = (await call(h.createAccount, { body: { email: 'reset@voorbeeld.nl', role: 'gebruiker' } })).jsonBody;
+  const login = (password) => h.login({ repo, body: { email: 'reset@voorbeeld.nl', password } });
+  const sess = await login(tempPassword);
+  // onbekend adres en bekend adres: dezelfde melding; alleen voor het bekende adres een mail
+  const a = (await forgot('onbekend@voorbeeld.nl')).jsonBody, b = (await forgot(' Reset@Voorbeeld.nl ')).jsonBody;
+  assert.deepEqual(a, b);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].to, 'reset@voorbeeld.nl');
+  const token = decodeURIComponent(/\?reset=([^\s"<]+)/.exec(sent[0].text)[1]);
+  assert.ok(sent[0].text.startsWith('Hallo') && sent[0].text.includes('https://app.voorbeeld.nl/?reset=') && sent[0].html.includes('href='));
+  assert.ok(!JSON.stringify(b).includes(token));   // de code staat alleen in de mail
+  // binnen 2 minuten geen tweede mail
+  await forgot('reset@voorbeeld.nl', new Date('2027-05-01T10:01:00Z'));
+  assert.equal(sent.length, 1);
+  // te zwak wachtwoord: geweigerd, de link blijft geldig
+  const reset = (t, password, now = new Date('2027-05-01T10:10:00Z')) => h.resetPassword({ repo, body: { token: t, password }, now });
+  await assert.rejects(reset(token, 'kort'), (x) => x.status === 400);
+  await assert.rejects(reset('verkeerd', 'Zonnige-Herfstdag-1977'), (x) => x.status === 400 && /verlopen/.test(x.message));
+  // goed: nieuw wachtwoord werkt, oud niet, sessies vervallen, de link werkt niet nog eens
+  assert.equal((await reset(token, 'Zonnige-Herfstdag-1977')).status, 200);
+  await assert.rejects(login(tempPassword), (x) => x.status === 401);
+  assert.equal((await login('Zonnige-Herfstdag-1977')).status, 200);
+  assert.equal((await repo.getAccount('reset@voorbeeld.nl')).mustChange, false);
+  await assert.rejects(reset(token, 'Blauwe-Fiets-Rijdt-88'), (x) => x.status === 400);
+  assert.ok(sess);
+  // verlopen link (na 30 minuten)
+  await forgot('reset@voorbeeld.nl', new Date('2027-05-01T11:00:00Z'));
+  const token2 = decodeURIComponent(/\?reset=([^\s"<]+)/.exec(sent[1].text)[1]);
+  await assert.rejects(reset(token2, 'Blauwe-Fiets-Rijdt-88', new Date('2027-05-01T11:31:00Z')), (x) => x.status === 400);
+  // een nieuwe aanvraag maakt een oudere link ongeldig
+  await forgot('reset@voorbeeld.nl', new Date('2027-05-01T12:00:00Z'));
+  await assert.rejects(reset(token2, 'Blauwe-Fiets-Rijdt-88', new Date('2027-05-01T12:05:00Z')), (x) => x.status === 400);
+  // versturen mislukt: de gebruiker krijgt dezelfde melding
+  const failing = async () => { throw new Error('status 401'); };
+  assert.equal((await h.forgotPassword({ repo, env: mailEnv, body: { email: 'reset@voorbeeld.nl' }, now: new Date('2027-05-01T13:00:00Z'), sendMailImpl: failing })).status, 200);
+});
+
+test('mail via Azure Communication Services: ondertekend verzoek met afzender, ontvanger en inhoud', async () => {
+  const mail = require('../src/mail');
+  const key = Buffer.from('sleutel').toString('base64');
+  const menv = { ACS_CONNECTION: `endpoint=https://gu.communication.azure.com/;accesskey=${key}`, MAIL_FROM: 'noreply@voorbeeld.nl' };
+  assert.equal(mail.mailAvailable({}), false);
+  assert.equal(mail.mailAvailable(menv), true);
+  let req;
+  const fake = async (url, init) => { req = { url, init }; return new Response('', { status: 202 }); };
+  const now = new Date('2027-05-01T10:00:00Z');
+  await mail.sendMail({ to: 'iemand@voorbeeld.nl', subject: 'Onderwerp', text: 'tekst', html: '<p>tekst</p>' }, { env: menv, fetchImpl: fake, now });
+  assert.equal(req.url, 'https://gu.communication.azure.com/emails:send?api-version=2023-03-31');
+  const body = JSON.parse(req.init.body);
+  assert.deepEqual([body.senderAddress, body.recipients.to[0].address, body.content.subject], ['noreply@voorbeeld.nl', 'iemand@voorbeeld.nl', 'Onderwerp']);
+  // handtekening zelf narekenen
+  const crypto = require('node:crypto');
+  const hash = crypto.createHash('sha256').update(req.init.body).digest('base64');
+  const sig = crypto.createHmac('sha256', Buffer.from(key, 'base64')).update(`POST\n/emails:send?api-version=2023-03-31\n${now.toUTCString()};gu.communication.azure.com;${hash}`).digest('base64');
+  assert.equal(req.init.headers['x-ms-content-sha256'], hash);
+  assert.equal(req.init.headers.authorization, `HMAC-SHA256 SignedHeaders=x-ms-date;host;x-ms-content-sha256&Signature=${sig}`);
+  await assert.rejects(mail.sendMail({ to: 'x@voorbeeld.nl', subject: 's', text: 't', html: 'h' }, { env: menv, fetchImpl: async () => new Response('', { status: 401 }) }), /401/);
+});

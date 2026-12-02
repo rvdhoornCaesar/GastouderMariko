@@ -9,6 +9,7 @@ const v = require('./validation');
 const hoursLogins = require('./hours-logins');
 const portabase = require('./portabase');
 const { displayNameOf, presetName } = require('./names');
+const mail = require('./mail');
 
 const newId = () => Math.random().toString(36).slice(2, 10).padEnd(8, '0');
 
@@ -780,6 +781,52 @@ async function changePassword({ user, repo, body, now = new Date() }) {
   return { status: 200, jsonBody: { ok: true } };
 }
 
+// --- Wachtwoord vergeten (lokale accounts), via een link per mail. Werkt alleen als mail is ingesteld (ACS_CONNECTION, MAIL_FROM en APP_URL).
+// De resetcode is 256 bits willekeurig, staat alleen als hash in de opslag, is 30 minuten geldig en werkt één keer. Het antwoord op een
+// aanvraag is altijd hetzelfde, zodat niemand kan uitproberen welke adressen een account hebben. Hoogstens één mail per 2 minuten per adres.
+const RESET_MINUTES = 30, RESET_GAP_MS = 2 * 60 * 1000;
+const resetAvailable = (env) => mail.mailAvailable(env) && !!env.APP_URL;
+const resetKey = (email) => P.hashToken(`reset:${email}`);
+async function passwordResetInfo({ env }) {
+  return { status: 200, jsonBody: { available: resetAvailable(env) } };
+}
+async function forgotPassword({ repo, body, env, now = new Date(), sendMailImpl = mail.sendMail }) {
+  if (!resetAvailable(env)) throw new HttpError(503, 'Wachtwoord vergeten is nog niet beschikbaar. Vraag je beheerder om een nieuw tijdelijk wachtwoord.');
+  const email = String((body && body.email) ?? '').trim().toLowerCase();
+  const answer = { status: 200, jsonBody: { ok: true, message: `Als dit adres bij een account hoort, is er een mail met een link verstuurd. De link is ${RESET_MINUTES} minuten geldig. Kijk ook bij ongewenste mail.` } };
+  if (!email || email.length > 254 || !email.includes('@')) return answer;
+  const entity = await repo.getAccount(email);
+  if (!entity) return answer;
+  const gate = await repo.getThrottle(resetKey(email));
+  if (gate && gate.lockedUntil && new Date(gate.lockedUntil) > now) return answer;   // net nog een mail gestuurd
+  await repo.setThrottle(resetKey(email), { count: 1, lockedUntil: new Date(now.getTime() + RESET_GAP_MS).toISOString() });
+  const token = P.newToken();
+  await repo.deleteResetTokensOf(email);
+  await repo.saveResetToken(P.hashToken(token), { email, expiresAt: new Date(now.getTime() + RESET_MINUTES * 60 * 1000).toISOString() });
+  const link = `${String(env.APP_URL).replace(/\/+$/, '')}/?reset=${encodeURIComponent(token)}`;
+  const text = `Hallo,\n\nIemand (hopelijk jij) heeft gevraagd om een nieuw wachtwoord voor Gastouder Uren.\n\nKies een nieuw wachtwoord via deze link (${RESET_MINUTES} minuten geldig, één keer te gebruiken):\n${link}\n\nHeb je dit niet gevraagd? Dan hoef je niets te doen; je wachtwoord blijft gewoon hetzelfde.\n\nGastouder Uren`;
+  const html = `<p>Hallo,</p><p>Iemand (hopelijk jij) heeft gevraagd om een nieuw wachtwoord voor Gastouder Uren.</p><p><a href="${link}">Kies een nieuw wachtwoord</a> (${RESET_MINUTES} minuten geldig, één keer te gebruiken).</p><p>Heb je dit niet gevraagd? Dan hoef je niets te doen; je wachtwoord blijft gewoon hetzelfde.</p><p>Gastouder Uren</p>`;
+  try { await sendMailImpl({ to: email, subject: 'Nieuw wachtwoord voor Gastouder Uren', text, html }, { env }); }
+  catch (e) { console.error(`Resetmail niet verstuurd: ${e.message}`); }   // geen adres in de log; de gebruiker krijgt dezelfde melding
+  return answer;
+}
+async function resetPassword({ repo, body, now = new Date() }) {
+  const token = String((body && body.token) ?? '');
+  const expired = () => new HttpError(400, 'Deze link is verlopen of al gebruikt. Vraag een nieuwe aan via "Wachtwoord vergeten?".');
+  if (!token || token.length > 100) throw expired();
+  const rec = await repo.getResetToken(P.hashToken(token));
+  if (!rec || new Date(rec.expiresAt) <= now) throw expired();
+  const entity = await repo.getAccount(rec.email);
+  if (!entity) throw expired();
+  const problem = P.validatePassword(body && body.password, { email: rec.email });
+  if (problem) throw new HttpError(400, problem);   // de link blijft dan geldig, zodat je het opnieuw kunt proberen
+  await repo.saveAccount({ ...toAccount(entity), passwordHash: await P.hashPassword(body.password), mustChange: false });   // 2FA blijft staan
+  await repo.deleteResetTokensOf(rec.email);
+  await repo.deleteSessionsOf(rec.email);   // overal uitloggen
+  await repo.clearThrottle(throttleKey(rec.email));
+  return { status: 200, jsonBody: { ok: true } };
+}
+
 const requireAdmin = (user) => perm.require(user, 'accounts:manage');
 
 // Accounts beheren = de leden van de eigen organisatie die een lokaal account hebben. Je beheert alleen leden met een rol tot en met die van
@@ -863,4 +910,4 @@ async function deleteAccount({ user, repo, params }) {
   return { status: 204 };
 }
 
-module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin, testHoursLogin, comparePortabase, fillPortabase, sendPortabase };
+module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin, testHoursLogin, comparePortabase, fillPortabase, sendPortabase, passwordResetInfo, forgotPassword, resetPassword };
