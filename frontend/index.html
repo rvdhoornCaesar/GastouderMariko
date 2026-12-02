@@ -2918,7 +2918,10 @@
     box.innerHTML = `${html}<button class="btn secondary small" id="orgTempClose" style="margin-top:6px">Sluiten</button>`;
     $('orgTempClose').onclick = () => { box.hidden = true; box.innerHTML = ''; };
   }
-  const managerMsg = (m) => !m ? '' : m.tempPassword
+  const ROLE_NL = { beheerder: 'beheerder', gebruiker: 'gebruiker' };
+  const managerMsg = (m) => !m ? '' : m.alreadyMember
+    ? `<p class="hint"><strong>${esc(m.email)}</strong> ${m.previousRole === 'beheerder' ? 'was al beheerder van deze organisatie; er is niets veranderd.' : `was al lid van deze organisatie (als ${esc(ROLE_NL[m.previousRole] || m.previousRole || 'lid')}) en is nu beheerder.`}</p>`
+    : m.tempPassword
     ? `<p class="hint">Tijdelijk wachtwoord voor <strong>${esc(m.email)}</strong>. Geef dit door en sluit deze melding; het wordt hierna niet meer getoond.</p><p style="font-size:1.3rem;font-family:monospace;margin:6px 0">${esc(m.tempPassword)}</p>`
     : m.login === 'lokaal' || m.existing ? `<p class="hint"><strong>${esc(m.email)}</strong> is toegevoegd${m.existing ? ' en had al een account: de persoon logt in met het eigen wachtwoord' : ''}.</p>`
       : `<p class="hint"><strong>${esc(m.email)}</strong> is toegevoegd en logt in met een Microsoft-account.</p>`;

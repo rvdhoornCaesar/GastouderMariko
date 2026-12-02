@@ -1340,7 +1340,16 @@ test('naam bij het toevoegen van een gebruiker: wordt de beginnaam, de persoon k
   const org = (await call(admin.createOrganisation, { body: { name: 'Naamorg' } })).jsonBody.organisation;
   await call(admin.addOrganisationManager, { params: { id: org.id }, body: { email: 'naam-ms@voorbeeld.nl', login: 'microsoft', name: 'Iemand Anders' } });
   assert.equal(await prefsName('naam-ms@voorbeeld.nl'), 'Bram Boom');
-  await call(admin.addOrganisationManager, { params: { id: org.id }, body: { email: 'naam-nieuw@voorbeeld.nl', login: 'microsoft', name: 'Cas Cor' } });
+  const first = (await call(admin.addOrganisationManager, { params: { id: org.id }, body: { email: 'naam-nieuw@voorbeeld.nl', login: 'microsoft', name: 'Cas Cor' } })).jsonBody;
+  assert.deepEqual([first.alreadyMember, first.previousRole], [false, null]);
+  // nogmaals toevoegen: meldt dat het adres al beheerder was (er verandert niets)
+  const again = (await call(admin.addOrganisationManager, { params: { id: org.id }, body: { email: 'naam-nieuw@voorbeeld.nl', login: 'microsoft' } })).jsonBody;
+  assert.deepEqual([again.alreadyMember, again.previousRole], [true, 'beheerder']);
+  // een gewone gebruiker als beheerder toevoegen: was al lid als gebruiker, is nu beheerder
+  await repo.saveMembership({ orgId: org.id, email: 'naam-gebruiker@voorbeeld.nl', role: 'gebruiker', createdAt: '2026-01-01T00:00:00Z', source: 'test' });
+  const up = (await call(admin.addOrganisationManager, { params: { id: org.id }, body: { email: 'naam-gebruiker@voorbeeld.nl', login: 'microsoft' } })).jsonBody;
+  assert.deepEqual([up.alreadyMember, up.previousRole], [true, 'gebruiker']);
+  assert.equal((await repo.getMembership(org.id, 'naam-gebruiker@voorbeeld.nl')).role, 'beheerder');
   assert.equal(await prefsName('naam-nieuw@voorbeeld.nl'), 'Cas Cor');
   await call(h.putUsers, { body: { users: before } });
 });
