@@ -6,6 +6,7 @@ const P = require('./passwords');
 const { parsePlanning, runImport } = require('./import-planning');
 const hoursLogins = require('./hours-logins');
 const { presetName } = require('./names');
+const links = require('./links');
 
 // Platformbeheer: organisaties aanmaken en beheren. Wie platformbeheerder is ziet hier alleen organisaties (naam, aantallen), nooit de
 // gegevens erin: daarvoor moet je lid zijn. Verwijderen gaat in twee stappen: eerst "verwijderd" (leden raken direct hun toegang kwijt, de
@@ -40,7 +41,7 @@ async function organisationOf(repo, rawId) {
 // Een beheerder toevoegen aan een organisatie. 'lokaal' maakt zo nodig een account met een tijdelijk wachtwoord (één keer te tonen); heeft het
 // adres al een account, dan wordt alleen het lidmaatschap toegevoegd en houdt de persoon zijn eigen wachtwoord. 'microsoft' voegt alleen het
 // lidmaatschap toe: de persoon logt in met zijn Microsoft-account.
-async function addManager(repo, org, emailRaw, login, now) {
+async function addManager(repo, org, emailRaw, login, now, mailOpts = {}) {
   const email = v.parseAccountEmail(emailRaw);
   let tempPassword = null, existing = !!(await repo.getAccount(email));
   if (login === 'lokaal' && !existing) {
@@ -50,7 +51,8 @@ async function addManager(repo, org, emailRaw, login, now) {
   }
   const member = await repo.getMembership(org.id, email);
   await repo.saveMembership({ orgId: org.id, email, role: 'beheerder', createdAt: member ? member.createdAt : now.toISOString(), source: 'platformbeheer' });
-  return { email, tempPassword, existing, login, alreadyMember: !!member, previousRole: member ? member.role : null };
+  const welcomeSent = tempPassword ? await links.sendWelcome({ repo, email, orgId: org.id, now, ...mailOpts }) : false;
+  return { email, tempPassword, existing, login, welcomeSent, alreadyMember: !!member, previousRole: member ? member.role : null };
 }
 const parseLogin = (v_) => (v_ === 'lokaal' ? 'lokaal' : 'microsoft');
 
@@ -101,13 +103,13 @@ async function listOrganisations({ user, repo }) {
   return { status: 200, jsonBody: { organisations: out, retentionDays: RETENTION_DAYS } };
 }
 
-async function createOrganisation({ user, repo, body, now = new Date() }) {
+async function createOrganisation({ user, repo, body, env, now = new Date(), sendMailImpl }) {
   requirePlatform(user);
   const name = v.parseOrgName(body && body.name);
   const id = await newOrgId(repo, name);
   await repo.saveOrganisation({ id, name, status: 'active', createdAt: now.toISOString(), needsAgency: true });   // eerst een gastouderbureau kiezen voordat er kinderen bij kunnen
   let manager = null;
-  if (body && body.managerEmail) manager = await addManager(repo, { id }, body.managerEmail, parseLogin(body.login), now);
+  if (body && body.managerEmail) manager = await addManager(repo, { id }, body.managerEmail, parseLogin(body.login), now, { env, sendMailImpl });
   return { status: 201, jsonBody: { organisation: await view(repo, await repo.getOrganisation(id)), manager } };
 }
 
@@ -118,12 +120,12 @@ async function renameOrganisation({ user, repo, params, body }) {
   return { status: 200, jsonBody: await view(repo, await repo.getOrganisation(o.id)) };
 }
 
-async function addOrganisationManager({ user, repo, params, body, now = new Date() }) {
+async function addOrganisationManager({ user, repo, params, body, env, now = new Date(), sendMailImpl }) {
   requirePlatform(user);
   const o = await organisationOf(repo, params.id);
   if (o.status !== 'active') throw new HttpError(409, 'Deze organisatie is verwijderd. Zet hem eerst terug.');
   const name = v.parseDisplayName(body && body.name);
-  const out = await addManager(repo, o, body && body.email, parseLogin(body && body.login), now);
+  const out = await addManager(repo, o, body && body.email, parseLogin(body && body.login), now, { env, sendMailImpl });
   await presetName(repo, out.email, name);   // beginnaam; de persoon kan hem zelf aanpassen
   return { status: 201, jsonBody: out };
 }

@@ -279,7 +279,8 @@
     <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap"><button class="btn" id="forgotSend">Link versturen</button><button type="button" class="btn secondary" id="forgotBack">Terug naar inloggen</button></div>
   </form>
   <form class="card" id="resetForm" hidden>
-    <h2>Nieuw wachtwoord kiezen</h2>
+    <h2 id="resetTitle">Nieuw wachtwoord kiezen</h2>
+    <p class="hint" id="resetWelcome" hidden>Welkom bij Gastouder Uren! Kies hieronder je wachtwoord. Daarna log je in met je e-mailadres en dit wachtwoord.</p>
     <label for="resetPw">Nieuw wachtwoord</label>
     <input type="password" id="resetPw" autocomplete="new-password" required minlength="12">
     <label for="resetPw2" style="margin-top:8px">Nieuw wachtwoord nog eens</label>
@@ -287,6 +288,14 @@
     <p class="hint" style="margin-top:6px">Minimaal 12 tekens. Een zin van een paar woorden werkt prima. Na het opslaan ben je op alle apparaten uitgelogd; staat tweestapsverificatie aan, dan blijft die gewoon nodig.</p>
     <div class="err" id="resetErr"></div>
     <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap"><button class="btn">Wachtwoord opslaan</button><button type="button" class="btn secondary" id="resetBack">Terug naar inloggen</button></div>
+  </form>
+  <form class="card" id="renewForm" hidden>
+    <h2>Link verlopen</h2>
+    <p class="hint">Deze link is niet meer geldig. Vul het e-mailadres in waar de mail naartoe is gestuurd; klopt het, dan krijg je een nieuwe mail met een nieuwe link.</p>
+    <label for="renewEmail">E-mailadres</label>
+    <input type="email" id="renewEmail" autocomplete="username" required>
+    <div class="err" id="renewErr"></div><div class="ok" id="renewOk"></div>
+    <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap"><button class="btn" id="renewSend">Nieuwe link sturen</button><button type="button" class="btn secondary" id="renewBack">Terug naar inloggen</button></div>
   </form>
 </main>
 
@@ -2814,11 +2823,11 @@
   const publicPost = async (path, body) => {
     const r = await fetch('/api/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' }, body: JSON.stringify(body) });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || `Er ging iets mis (${r.status}).`);
+    if (!r.ok) throw Object.assign(new Error(data.error || `Er ging iets mis (${r.status}).`), { code: data.code });
     return data;
   };
-  function showLoginPart(part) {   // 'login', 'forgot' of 'reset'
-    $('loginForm').hidden = part !== 'login'; $('forgotForm').hidden = part !== 'forgot'; $('resetForm').hidden = part !== 'reset';
+  function showLoginPart(part) {   // 'login', 'forgot', 'reset' of 'renew'
+    $('loginForm').hidden = part !== 'login'; $('forgotForm').hidden = part !== 'forgot'; $('resetForm').hidden = part !== 'reset'; $('renewForm').hidden = part !== 'renew';
   }
   async function checkForgotAvailable() {
     try { const r = await fetch('/api/auth/password-reset'); $('forgotLinkWrap').hidden = !(r.ok && (await r.json()).available); } catch (e) { $('forgotLinkWrap').hidden = true; }
@@ -2834,7 +2843,26 @@
     catch (e) { $('forgotErr').textContent = e.message; }
   });
   let resetToken = null;
-  $('resetBack').addEventListener('click', () => { resetToken = null; history.replaceState(null, '', location.pathname); showLoginPart('login'); });
+  const leaveLink = () => { resetToken = null; history.replaceState(null, '', location.pathname); showLoginPart('login'); checkForgotAvailable(); };
+  $('resetBack').addEventListener('click', leaveLink);
+  $('renewBack').addEventListener('click', leaveLink);
+  function showRenew() { $('renewErr').textContent = ''; $('renewOk').textContent = ''; $('renewSend').disabled = false; showLoginPart('renew'); $('renewEmail').focus(); }
+  // Link uit een mail (?reset=...): welkomstmail of wachtwoord vergeten; verlopen links kunnen met het e-mailadres worden vernieuwd.
+  async function openLink(token) {
+    resetToken = token;
+    let info = { state: 'geldig', kind: 'reset' };
+    try { info = await publicPost('auth/check-link', { token }); } catch (e) { /* dan gewoon het formulier; opslaan meldt het wel */ }
+    if (info.state === 'verlopen') return showRenew();
+    if (info.state === 'onbekend') { leaveLink(); $('loginErr').textContent = 'Deze link is al gebruikt of bestaat niet meer. Log in, of gebruik "Wachtwoord vergeten?".'; return; }
+    const welcome = info.kind === 'invite';
+    $('resetTitle').textContent = welcome ? 'Kies je wachtwoord' : 'Nieuw wachtwoord kiezen'; $('resetWelcome').hidden = !welcome;
+    showLoginPart('reset'); $('resetPw').focus();
+  }
+  $('renewForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault(); $('renewErr').textContent = ''; $('renewOk').textContent = '';
+    try { const r = await publicPost('auth/renew-link', { token: resetToken, email: $('renewEmail').value }); $('renewOk').textContent = r.message; $('renewSend').disabled = true; }
+    catch (e) { $('renewErr').textContent = e.message; }
+  });
   $('resetForm').addEventListener('submit', async (ev) => {
     ev.preventDefault(); $('resetErr').textContent = '';
     if ($('resetPw').value !== $('resetPw2').value) { $('resetErr').textContent = 'De twee wachtwoorden zijn niet gelijk.'; return; }
@@ -2843,7 +2871,7 @@
       resetToken = null; history.replaceState(null, '', location.pathname); $('resetForm').reset();
       showLoginPart('login'); toast('Je wachtwoord is gewijzigd. Log in met je nieuwe wachtwoord.');
       $('loginEmail').focus();
-    } catch (e) { $('resetErr').textContent = e.message; }
+    } catch (e) { if (e.code === 'link_expired') showRenew(); else $('resetErr').textContent = e.message; }
   });
 
   let mfaTicket = null;
@@ -2977,7 +3005,7 @@
   const managerMsg = (m) => !m ? '' : m.alreadyMember
     ? `<p class="hint"><strong>${esc(m.email)}</strong> ${m.previousRole === 'beheerder' ? 'was al beheerder van deze organisatie; er is niets veranderd.' : `was al lid van deze organisatie (als ${esc(ROLE_NL[m.previousRole] || m.previousRole || 'lid')}) en is nu beheerder.`}</p>`
     : m.tempPassword
-    ? `<p class="hint">Tijdelijk wachtwoord voor <strong>${esc(m.email)}</strong>. Geef dit door en sluit deze melding; het wordt hierna niet meer getoond.</p><p style="font-size:1.3rem;font-family:monospace;margin:6px 0">${esc(m.tempPassword)}</p>`
+    ? `<p class="hint">Tijdelijk wachtwoord voor <strong>${esc(m.email)}</strong>. Geef dit door en sluit deze melding; het wordt hierna niet meer getoond.${m.welcomeSent ? ' Er is ook een welkomstmail gestuurd met een link om zelf een wachtwoord te kiezen (7 dagen geldig); het tijdelijke wachtwoord is dan alleen nog een reserve.' : ''}</p><p style="font-size:1.3rem;font-family:monospace;margin:6px 0">${esc(m.tempPassword)}</p>`
     : m.login === 'lokaal' || m.existing ? `<p class="hint"><strong>${esc(m.email)}</strong> is toegevoegd${m.existing ? ' en had al een account: de persoon logt in met het eigen wachtwoord' : ''}.</p>`
       : `<p class="hint"><strong>${esc(m.email)}</strong> is toegevoegd en logt in met een Microsoft-account.</p>`;
   $('orgForm').addEventListener('submit', async (ev) => {
@@ -3114,10 +3142,10 @@
     box.innerHTML = `<p class="hint"><strong>${esc(email)}</strong> had al een account en is toegevoegd aan deze organisatie. De persoon logt in met het eigen wachtwoord.</p><button class="btn secondary small" id="tempClose">Sluiten</button>`;
     $('tempClose').onclick = () => { box.hidden = true; box.innerHTML = ''; };
   }
-  function showTemp(email, pw) {
-    const box = $('tempPw');
+  function showTemp(email, pw, welcomeSent) {
+    const box = $('tempPw'), m = { welcomeSent };
     box.hidden = false;
-    box.innerHTML = `<p class="hint">Tijdelijk wachtwoord voor <strong>${esc(email)}</strong>. Geef dit door en sluit deze melding; het wordt hierna niet meer getoond.</p>
+    box.innerHTML = `<p class="hint">Tijdelijk wachtwoord voor <strong>${esc(email)}</strong>. Geef dit door en sluit deze melding; het wordt hierna niet meer getoond.${m.welcomeSent ? ' Er is ook een welkomstmail gestuurd met een link om zelf een wachtwoord te kiezen (7 dagen geldig); het tijdelijke wachtwoord is dan alleen nog een reserve.' : ''}</p>
       <p style="font-size:1.3rem;font-family:monospace;margin:6px 0">${esc(pw)}</p><button class="btn secondary small" id="tempClose">Sluiten</button>`;
     $('tempClose').onclick = () => { box.hidden = true; box.innerHTML = ''; };
   }
@@ -3127,7 +3155,7 @@
     try {
       const r = await api('POST', 'accounts', { email: $('accEmail').value, role: $('accRole').value, name: $('accName').value.trim() });
       ev.target.reset(); $('accRole').value = 'gebruiker';
-      if (r.existing) showAdded(r.account.email); else showTemp(r.account.email, r.tempPassword);
+      if (r.existing) showAdded(r.account.email); else showTemp(r.account.email, r.tempPassword, r.welcomeSent);
       await loadAccounts();
     } catch (e) { if (!e.noAccess) $('accountErr').textContent = e.message; }
   });
@@ -3239,7 +3267,7 @@
     $('start').value = '08:00'; $('end').value = '17:00';
     // Via de link uit de mail (?reset=...): eerst een nieuw wachtwoord kiezen, voordat er iets anders gebeurt.
     const resetParam = new URLSearchParams(location.search).get('reset');
-    if (resetParam) { resetToken = resetParam; showOnly('login'); showLoginPart('reset'); $('resetPw').focus(); return; }
+    if (resetParam) { showOnly('login'); return openLink(resetParam); }
     // 1. Lokale sessie (cookie)?  2. Microsoft-login (Static Web Apps)?  3. Anders het inlogscherm.
     try {
       const r = await fetchMe('/api/me');

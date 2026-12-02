@@ -93,6 +93,8 @@ route('loginMfa', ['POST'], 'auth/login-mfa', handlers.loginMfa, { auth: 'public
 route('logout', ['POST'], 'auth/logout', handlers.logout, { auth: 'public' });
 route('passwordResetInfo', ['GET'], 'auth/password-reset', handlers.passwordResetInfo, { auth: 'public' });
 route('forgotPassword', ['POST'], 'auth/forgot-password', handlers.forgotPassword, { auth: 'public' });
+route('checkLink', ['POST'], 'auth/check-link', handlers.checkLink, { auth: 'public' });
+route('renewLink', ['POST'], 'auth/renew-link', handlers.renewLink, { auth: 'public' });
 route('resetPassword', ['POST'], 'auth/reset-password', handlers.resetPassword, { auth: 'public' });
 route('me', ['GET'], 'me', handlers.me, { allowMustChange: true });
 route('putPrefs', ['PUT'], 'prefs', handlers.putPrefs, { allowMustChange: true });
