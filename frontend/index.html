@@ -82,6 +82,7 @@
   th { color: var(--muted); font-weight: 600; font-size: .8rem; }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   .empty { color: var(--muted); text-align: center; padding: 14px 0; }
+  .add-collapsed { display: none !important; }
   .err { color: var(--danger); font-size: .9rem; min-height: 1.2em; }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: end; }
   .grid2 > * { min-width: 0; }
@@ -1328,7 +1329,10 @@
     const todo = r.results.filter(pbFillable);
     const agName = (state.settings.agencies || []).find((a) => a.id === r.agencyId);
     const noAg = (r.noAgency || []).length ? `<div class="warn" style="margin-bottom:8px"><strong>Niet vergeleken:</strong> bij het contract van ${esc(r.noAgency.join(', '))} is geen gastouderbureau gekozen, dus de app weet niet in welk urensysteem ${r.noAgency.length === 1 ? 'dat kind hoort' : 'die kinderen horen'}. Kies het bureau bij Kinderen (contract bewerken)${agName ? `, bijvoorbeeld ${esc(agName.name)} als ${r.noAgency.length === 1 ? 'het daar' : 'ze daar'} bij ${r.noAgency.length === 1 ? 'hoort' : 'horen'}` : ''}, en vergelijk opnieuw.</div>` : '';
-    $('pbResult').innerHTML = noAg + (todo.length > 1 ? `<div style="margin-bottom:8px"><button class="btn small" type="button" data-pbfill="*">Alles invullen (${todo.length})</button></div>` : '') + (r.results.length ? `<table><tr><th>Contract</th><th>Kind</th><th class="num">App</th><th class="num">Portabase</th><th>Uitkomst</th></tr>${r.results.map((x) => {
+    const sendable = r.results.filter((x) => x.status === 'gelijk' && x.editable);
+    const bulk = [todo.length > 1 ? `<button class="btn small" type="button" data-pbfill="*">Alles invullen (${todo.length})</button>` : '',
+      sendable.length > 1 ? `<button class="btn small" type="button" data-pbsend="*">Alles verzenden (${sendable.length})</button>` : ''].filter(Boolean);
+    $('pbResult').innerHTML = noAg + (bulk.length ? `<div style="margin-bottom:8px;display:flex;gap:6px;flex-wrap:wrap">${bulk.join('')}</div>` : '') + (r.results.length ? `<table><tr><th>Contract</th><th>Kind</th><th class="num">App</th><th class="num">Portabase</th><th>Uitkomst</th></tr>${r.results.map((x) => {
       const [cls, label] = PB_STATUS[x.status] || ['sub', x.status];
       const fillable = pbFillable(x);
       const done = r.fill && r.fill.find((f) => f.contractNumber === x.contractNumber) || r.sent && r.sent.find((f) => f.contractNumber === x.contractNumber);
@@ -1352,12 +1356,15 @@
   $('pbResult').addEventListener('click', async (ev) => {
     const sendKey = ev.target.dataset.pbsend;
     if (sendKey && pbLast) {   // verzenden naar de ouder: onomkeerbaar, dus altijd bevestigen
-      const x = pbLast.results.find((y) => y.contractNumber === sendKey);
-      if (!x || !confirm(`De urenregistratie van ${x.child} over ${monthName0(pbLast.month)} (${String(x.portabaseHours.toFixed(2)).replace('.', ',')} uur) naar de ouder verzenden voor akkoord?\n\nDe ouder krijgt een e-mail en daarna kun je de registratie in Portabase niet meer wijzigen.`)) return;
+      const rows = pbLast.results.filter((y) => y.status === 'gelijk' && y.editable && (sendKey === '*' || y.contractNumber === sendKey));
+      if (!rows.length) return;
+      const uur = (y) => `${String(y.portabaseHours.toFixed(2)).replace('.', ',')} uur`;
+      const what = rows.length === 1 ? `De urenregistratie van ${rows[0].child} over ${monthName0(pbLast.month)} (${uur(rows[0])}) naar de ouder` : `De urenregistraties over ${monthName0(pbLast.month)} van:\n${rows.map((y) => `- ${y.child} (${uur(y)})`).join('\n')}\n\nnaar de ouders`;
+      if (!confirm(`${what} verzenden voor akkoord?\n\nDe ouders krijgen een e-mail en daarna kun je de registraties in Portabase niet meer wijzigen.`)) return;
       $('pbResult').querySelectorAll('button').forEach((b) => { b.disabled = true; });
       ev.target.textContent = 'Bezig met verzenden…'; $('pbErr').textContent = '';
       let res;
-      try { res = await api('POST', 'portabase/send', { agencyId: pbLast.agencyId, month: pbLast.month, contractNumbers: [sendKey] }); }
+      try { res = await api('POST', 'portabase/send', { agencyId: pbLast.agencyId, month: pbLast.month, contractNumbers: rows.map((y) => y.contractNumber) }); }
       catch (e) { if (!e.noAccess) $('pbErr').textContent = e.message; renderPb(); return; }
       state.settings.monthStatus = res.monthStatus;
       await pbCompare(null);
@@ -2479,7 +2486,7 @@
     ev.preventDefault();
     const d = $('holidayOpenDate').value;
     if (!completeDate(d)) { $('holidayErr').textContent = 'Vul een geldige datum in.'; return; }
-    if (await saveHolidays({ closed: holidayCfg().closed, openDates: [...(holidayCfg().openDates || []), d] })) $('holidayOpenDate').value = '';
+    if (await saveHolidays({ closed: holidayCfg().closed, openDates: [...(holidayCfg().openDates || []), d] })) $('holidayOpenForm').reset();
   });
   $('holidayOpenList').addEventListener('click', (ev) => {
     const d = ev.target.dataset.holrm;
@@ -2635,7 +2642,7 @@
     const from = $('arFrom').value, to = $('arTo').value;
     if (!$('arType').value) { $('arErr').textContent = 'Dit bureau doet geen soort opvang die je hebt aangevinkt.'; return; }
     if (!completeDate(from) || (to && !completeDate(to))) { $('arErr').textContent = 'Vul een geldige datum in.'; return; }
-    if (await saveSetting($('arErr'), 'agency-rates', { agencyRates: [...(state.settings.agencyRates || []), { agencyId: $('arAgency').value, type: $('arType').value, from, to: to || null, rate: Number($('arRate').value) }] }, (r) => { state.settings.agencyRates = r.agencyRates; })) { $('arFrom').value = ''; $('arTo').value = ''; $('arRate').value = ''; }
+    if (await saveSetting($('arErr'), 'agency-rates', { agencyRates: [...(state.settings.agencyRates || []), { agencyId: $('arAgency').value, type: $('arType').value, from, to: to || null, rate: Number($('arRate').value) }] }, (r) => { state.settings.agencyRates = r.agencyRates; })) $('agencyRateForm').reset();
   });
   $('agencyRateList').addEventListener('click', (ev) => {
     const id = ev.target.dataset.rmar;
@@ -2651,7 +2658,7 @@
     ev.preventDefault();
     const from = $('agencyLinkFrom').value, to = $('agencyLinkTo').value;
     if ((from && !completeDate(from)) || (to && !completeDate(to))) { $('agencyErr').textContent = 'Vul een geldige datum in.'; return; }
-    if (await saveLinks([...agencyLinks(), { agencyId: $('agencyLinkSel').value, from: from || null, to: to || null }])) { $('agencyLinkFrom').value = ''; $('agencyLinkTo').value = ''; }
+    if (await saveLinks([...agencyLinks(), { agencyId: $('agencyLinkSel').value, from: from || null, to: to || null }])) $('agencyLinkForm').reset();
   });
   $('agencyPick').addEventListener('change', async (ev) => {   // een datum van een aansluiting wijzigen
     const d = ev.target.dataset;
@@ -2701,6 +2708,32 @@
     if (call) { $('agencyAdminErr').textContent = ''; try { await call(); await reloadSettings(); } catch (e) { if (!e.noAccess) $('agencyAdminErr').textContent = e.message; } }
   });
   async function reloadSettings() { const st = await guard(() => api('GET', 'settings')); if (st) { state.settings = st; render(); } }
+
+  // Instellingen: het formulier om iets nieuws toe te voegen zit achter een knop "Nieuwe … toevoegen", zodat de invulvelden niet verwarren
+  // met de lijst erboven. Na een geslaagde toevoeging (het formulier wordt leeggemaakt) of met Annuleren klapt het weer dicht.
+  const ADD_FORMS = { agencyLinkForm: 'Nieuwe aansluiting toevoegen', rateForm: 'Nieuw tarief toevoegen', agencyRateForm: 'Nieuw tarief per bureau toevoegen',
+    ownForm: 'Nieuw eigen kind toevoegen', vacForm: 'Nieuwe vakantie toevoegen', holidayOpenForm: 'Nieuwe uitzondering toevoegen',
+    accountForm: 'Nieuw lokaal account toevoegen', userForm: 'Nieuwe gebruiker toevoegen' };
+  function collapseAdd(id) { const f = $(id), b = $(id + 'Open'); if (f) f.classList.add('add-collapsed'); if (b) b.hidden = false; }
+  for (const [id, label] of Object.entries(ADD_FORMS)) {
+    const f = $(id);
+    if (!f) continue;
+    const open = Object.assign(document.createElement('button'), { type: 'button', id: id + 'Open', className: 'btn secondary noprint', textContent: '+ ' + label });
+    open.style.marginTop = '10px';
+    f.before(open);
+    const cancel = Object.assign(document.createElement('button'), { type: 'button', className: 'btn secondary', textContent: 'Annuleren' });
+    const submit = f.querySelector('button:not([type="button"])');
+    if (submit && submit.parentElement !== f) { cancel.style.marginLeft = '6px'; submit.after(cancel); }
+    else if (submit) {   // formulieren met een klein "+" naast het veld: Toevoegen en Annuleren samen onderaan
+      const row = document.createElement('div'); row.style.cssText = 'grid-column:1/-1;display:flex;gap:6px';
+      if (submit.textContent.trim() === '+') { submit.textContent = 'Toevoegen'; submit.className = 'btn'; }
+      row.append(submit, cancel); f.append(row);
+    }
+    open.addEventListener('click', () => { f.classList.remove('add-collapsed'); open.hidden = true; const first = f.querySelector('input:not([type="hidden"]), select'); if (first) first.focus(); });
+    cancel.addEventListener('click', () => f.reset());
+    f.addEventListener('reset', () => setTimeout(() => collapseAdd(id)));
+    collapseAdd(id);
+  }
 
   async function saveSetting(errEl, path, body, apply) {
     errEl.textContent = '';
