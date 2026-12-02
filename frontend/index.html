@@ -236,7 +236,7 @@
 <body>
 <header>
   <h1><img class="logo" src="/logo.svg" alt="" width="30" height="30">Gastouder Uren <small id="user" class="noprint" role="button" tabindex="0" title="Klik om je naam in te stellen (zichtbaar bij &quot;gezet door&quot;)" style="cursor:pointer"></small> <small id="orgName" class="noprint" hidden></small><select id="themeSel" class="noprint" aria-label="Thema" title="Thema" hidden style="width:auto;display:inline-block;font-size:.8rem;padding:2px 6px"><option value="light">Licht</option><option value="dark">Donker</option><option value="auto">Automatisch</option></select> <select id="orgSwitch" class="noprint" aria-label="Organisatie" hidden style="width:auto;display:inline-block;font-size:.8rem;padding:2px 6px"></select> <a href="#" class="noprint" id="logout" hidden>uitloggen</a></h1>
-  <nav>
+  <nav hidden><!-- pas zichtbaar na inloggen (showOnly('app')), zodat je bij het laden niet eerst het menu ziet -->
     <button data-tab="uren" class="active">Uren invullen</button>
     <button data-tab="overzicht">Overzicht</button>
     <button data-tab="kalender">Kalender</button>
