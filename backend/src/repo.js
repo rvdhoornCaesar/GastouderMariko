@@ -140,11 +140,11 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
 
     // Wachtwoord vergeten: resetcodes (alleen de hash, kort geldig) en een teller per adres tegen te veel aanvragen. In de tabel throttle,
     // net als de inlogpogingen: kortlevend en niet in de back-ups.
-    async saveResetToken(hash, { email, expiresAt }) {
-      await (await table('throttle')).upsertEntity({ partitionKey: 'pwreset', rowKey: hash, email, expiresAt }, 'Replace');
+    async saveResetToken(hash, { email, expiresAt, kind = 'reset' }) {
+      await (await table('throttle')).upsertEntity({ partitionKey: 'pwreset', rowKey: hash, email, expiresAt, kind }, 'Replace');
     },
     async getResetToken(hash) {
-      try { const r = await (await table('throttle')).getEntity('pwreset', hash); return { email: r.email, expiresAt: r.expiresAt }; } catch (e) { if (e.statusCode === 404) return null; throw e; }
+      try { const r = await (await table('throttle')).getEntity('pwreset', hash); return { email: r.email, expiresAt: r.expiresAt, kind: r.kind || 'reset' }; } catch (e) { if (e.statusCode === 404) return null; throw e; }
     },
     async deleteResetTokensOf(email) {
       const t = await table('throttle');

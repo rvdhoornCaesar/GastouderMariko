@@ -1381,7 +1381,7 @@ test('wachtwoord vergeten: mail met link, code één keer en kort geldig, altijd
   // te zwak wachtwoord: geweigerd, de link blijft geldig
   const reset = (t, password, now = new Date('2027-05-01T10:10:00Z')) => h.resetPassword({ repo, body: { token: t, password }, now });
   await assert.rejects(reset(token, 'kort'), (x) => x.status === 400);
-  await assert.rejects(reset('verkeerd', 'Zonnige-Herfstdag-1977'), (x) => x.status === 400 && /verlopen/.test(x.message));
+  await assert.rejects(reset('verkeerd', 'Zonnige-Herfstdag-1977'), (x) => x.status === 400 && /link/.test(x.message));
   // goed: nieuw wachtwoord werkt, oud niet, sessies vervallen, de link werkt niet nog eens
   assert.equal((await reset(token, 'Zonnige-Herfstdag-1977')).status, 200);
   await assert.rejects(login(tempPassword), (x) => x.status === 401);
@@ -1392,13 +1392,66 @@ test('wachtwoord vergeten: mail met link, code één keer en kort geldig, altijd
   // verlopen link (na 30 minuten)
   await forgot('reset@voorbeeld.nl', new Date('2027-05-01T11:00:00Z'));
   const token2 = decodeURIComponent(/\?reset=([^\s"<]+)/.exec(sent[1].text)[1]);
-  await assert.rejects(reset(token2, 'Blauwe-Fiets-Rijdt-88', new Date('2027-05-01T11:31:00Z')), (x) => x.status === 400);
+  await assert.rejects(reset(token2, 'Blauwe-Fiets-Rijdt-88', new Date('2027-05-01T11:31:00Z')), (x) => x.status === 400 && x.extra.code === 'link_expired');
   // een nieuwe aanvraag maakt een oudere link ongeldig
   await forgot('reset@voorbeeld.nl', new Date('2027-05-01T12:00:00Z'));
   await assert.rejects(reset(token2, 'Blauwe-Fiets-Rijdt-88', new Date('2027-05-01T12:05:00Z')), (x) => x.status === 400);
   // versturen mislukt: de gebruiker krijgt dezelfde melding
   const failing = async () => { throw new Error('status 401'); };
   assert.equal((await h.forgotPassword({ repo, env: mailEnv, body: { email: 'reset@voorbeeld.nl' }, now: new Date('2027-05-01T13:00:00Z'), sendMailImpl: failing })).status, 200);
+});
+
+test('welkomstmail: link om zelf een wachtwoord te kiezen, 7 dagen geldig, en met het e-mailadres te vernieuwen', async () => {
+  const admin = require('../src/admin-handlers');
+  const mailEnv = { ...env, ACS_CONNECTION: 'endpoint=https://test.communication.azure.com/;accesskey=' + Buffer.from('geheim').toString('base64'), MAIL_FROM: 'noreply@voorbeeld.nl', APP_URL: 'https://app.voorbeeld.nl' };
+  const sent = [];
+  const sendMailImpl = async (m) => { sent.push(m); };
+  const tokenOf = (m) => decodeURIComponent(/\?reset=([^\s"<]+)/.exec(m.text)[1]);
+  const t0 = new Date('2027-06-01T10:00:00Z'), at = (min) => new Date(t0.getTime() + min * 60 * 1000);
+  // zonder mail-instellingen: geen mail, wel het tijdelijke wachtwoord
+  const plain = (await call(h.createAccount, { body: { email: 'welkom0@voorbeeld.nl' } })).jsonBody;
+  assert.ok(plain.tempPassword); assert.equal(plain.welcomeSent, false); assert.equal(sent.length, 0);
+  // met mail: welkomstmail, en het tijdelijke wachtwoord blijft als reserve
+  const r = (await call(h.createAccount, { env: mailEnv, now: t0, sendMailImpl, body: { email: 'welkom@voorbeeld.nl', name: 'Wil Kom' } })).jsonBody;
+  assert.ok(r.tempPassword); assert.equal(r.welcomeSent, true);
+  assert.equal(sent.length, 1); assert.equal(sent[0].to, 'welkom@voorbeeld.nl'); assert.match(sent[0].subject, /Welkom/);
+  assert.ok(!sent[0].text.includes(r.tempPassword));   // nooit een wachtwoord in de mail
+  const token = tokenOf(sent[0]);
+  const check = (t, now) => h.checkLink({ repo, body: { token: t }, now }).then((x) => x.jsonBody);
+  assert.deepEqual(await check(token, at(60)), { state: 'geldig', kind: 'invite' });
+  assert.deepEqual(await check('onzin', at(60)), { state: 'onbekend' });
+  // na 7 dagen verlopen
+  const later = at(7 * 24 * 60 + 1);
+  assert.deepEqual(await check(token, later), { state: 'verlopen', kind: 'invite' });
+  await assert.rejects(h.resetPassword({ repo, body: { token, password: 'Zonnige-Herfstdag-1977' }, now: later }), (x) => x.extra.code === 'link_expired');
+  // vernieuwen: alleen met het goede e-mailadres
+  const renew = (t, email, now = later) => h.renewLink({ repo, env: mailEnv, body: { token: t, email }, now, sendMailImpl });
+  await assert.rejects(renew(token, 'iemand-anders@voorbeeld.nl'), (x) => x.status === 400 && /hoort niet/.test(x.message));
+  assert.equal(sent.length, 1);
+  assert.equal((await renew(token, ' Welkom@Voorbeeld.nl ')).status, 200);
+  assert.equal(sent.length, 2); assert.match(sent[1].subject, /Welkom/);
+  const token2 = tokenOf(sent[1]);
+  assert.deepEqual(await check(token, later), { state: 'onbekend' });   // de oude link werkt niet meer
+  await assert.rejects(renew(token2, 'welkom@voorbeeld.nl', at(7 * 24 * 60 + 2)), (x) => x.status === 429);   // niet meteen nog een mail
+  // de nieuwe link werkt: wachtwoord kiezen, daarna niet meer verplicht wijzigen
+  assert.equal((await h.resetPassword({ repo, body: { token: token2, password: 'Zonnige-Herfstdag-1977' }, now: at(7 * 24 * 60 + 5) })).status, 200);
+  assert.equal((await repo.getAccount('welkom@voorbeeld.nl')).mustChange, false);
+  await assert.rejects(renew(token2, 'welkom@voorbeeld.nl', at(8 * 24 * 60)), (x) => x.status === 400);
+  // bestaand account in een andere organisatie: geen welkomstmail
+  await repo.deleteMembership('main', 'welkom@voorbeeld.nl');
+  const again = (await call(h.createAccount, { env: mailEnv, now: at(9 * 24 * 60), sendMailImpl, body: { email: 'welkom@voorbeeld.nl' } })).jsonBody;
+  assert.equal(again.welcomeSent, false); assert.equal(sent.length, 2);
+  // wie het tijdelijke wachtwoord wijzigt, heeft de link niet meer nodig
+  const r3 = (await call(h.createAccount, { env: mailEnv, now: at(10 * 24 * 60), sendMailImpl, body: { email: 'welkom3@voorbeeld.nl' } })).jsonBody;
+  const token3 = tokenOf(sent[2]);
+  const sess = await h.login({ repo, body: { email: 'welkom3@voorbeeld.nl', password: r3.tempPassword } });
+  const u = await authorizeSession(hdr(cookieOf(sess)), 'GET', repo, new Date(), env);
+  await h.changePassword({ user: u, repo, body: { current: r3.tempPassword, next: 'Blauwe-Fiets-Rijdt-88' } });
+  assert.deepEqual(await check(token3, at(10 * 24 * 60 + 1)), { state: 'onbekend' });
+  // platformbeheer: nieuwe lokale beheerder krijgt ook een welkomstmail, met de naam van de organisatie
+  const org = (await call(admin.createOrganisation, { env: mailEnv, sendMailImpl, now: at(11 * 24 * 60), body: { name: 'Welkomorg', managerEmail: 'welkom-beh@voorbeeld.nl', login: 'lokaal' } })).jsonBody;
+  assert.equal(org.manager.welcomeSent, true);
+  assert.ok(sent[3].text.includes('Welkomorg'));
 });
 
 test('mail via Azure Communication Services: ondertekend verzoek met afzender, ontvanger en inhoud', async () => {
