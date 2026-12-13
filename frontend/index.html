@@ -699,6 +699,19 @@
       <p class="hint">Een organisatie is een losse administratie met eigen kinderen, uren, instellingen en gebruikers. Als platformbeheerder zie je hier alleen de organisaties zelf, nooit de gegevens erin; daarvoor moet je lid zijn van die organisatie.</p>
       <div id="orgList"></div>
       <div id="orgTemp" class="card" hidden style="margin-top:10px"></div>
+      <div id="orgPlan" class="card" hidden style="margin-top:10px"></div>
+    </div>
+    <div class="card" id="billingCard" hidden>
+      <h2>Modules en prijzen</h2>
+      <p class="hint">Voorbereiding op betaald gebruik: <strong>er wordt nog niets gefactureerd</strong>, de app rekent alleen uit wat een organisatie per maand zou kosten. De <em>basis</em> is alles wat de app nu kan; <em>modules</em> zet je per organisatie aan bij <em>Modules en prijs</em> hierboven. Per prijs kies je een vast bedrag per maand of een bedrag per <em>actief kind</em> (een kind met geschreven uren of een 0-registratie in die maand), eventueel met een maximum. Afwijkende afspraken (eigen prijs, korting, gratis tot en met een maand) leg je per organisatie vast.</p>
+      <h3 class="subhead">Standaardprijzen</h3>
+      <div id="pricingForm"></div>
+      <button class="btn secondary small" id="pricingSave" type="button" style="margin-top:6px">Standaardprijzen opslaan</button>
+      <span class="ok" id="pricingOk"></span><div class="err" id="pricingErr"></div>
+      <h3 class="subhead">Maandbedragen</h3>
+      <label for="billMonth">Maand</label>
+      <input type="month" id="billMonth" style="max-width:220px">
+      <div id="billList" style="margin-top:8px"></div>
     </div>
     <div class="card">
       <h2>Gastouderbureaus</h2>
@@ -3016,6 +3029,7 @@
           ${deleted ? `<button class="btn secondary small" data-orgrestore="${esc(o.id)}">Terugzetten</button>
             <button class="btn secondary small" data-orgpurge="${esc(o.id)}" ${ready ? '' : 'disabled title="Pas na de bewaartermijn"'}>Definitief verwijderen</button>`
             : `<button class="btn secondary small" data-orgrename="${esc(o.id)}">Naam wijzigen</button>
+            <button class="btn secondary small" data-orgplan="${esc(o.id)}">Modules en prijs</button>
             <button class="btn secondary small" data-orgmgr="${esc(o.id)}">Beheerder toevoegen</button>
             <button class="link" data-orgdelete="${esc(o.id)}" title="Verwijderen">✕</button>`}
         </div></div>`;
@@ -3045,6 +3059,7 @@
   });
   $('orgList').addEventListener('click', async (ev) => {
     const d = ev.target.dataset, o = (id) => orgs.find((x) => x.id === id);
+    if (d.orgplan) { await openPlan(d.orgplan); return; }
     if (d.orgrename) {
       const name = prompt('Nieuwe naam van de organisatie:', o(d.orgrename).name);
       if (name && await guard(() => api('PUT', `organisations/${d.orgrename}`, { name }).then(() => true))) await loadOrgs();
@@ -3069,6 +3084,78 @@
       if (r) { showOrgMsg(`<p class="hint">Definitief verwijderd: ${r.children} kinderen, ${r.entries} uren, ${r.settings} instellingen, ${r.members} leden, ${r.accounts} accounts.</p>`); await loadOrgs(); }
     }
   });
+
+  // --- Modules en prijzen (platformbeheer; zie backend/src/billing.js). Alleen berekenen en tonen, nog niet factureren. ---
+  let pricing = null, moduleList = [];
+  const MODEL_NL = { vast: 'vast per maand', kind: 'per actief kind' };
+  // Invoer voor één prijs (model, bedrag, maximum); prefix maakt de ids uniek.
+  const priceInputs = (prefix, p) => `<select id="${prefix}Model" aria-label="Prijsmodel">${Object.entries(MODEL_NL).map(([k, l]) => `<option value="${k}" ${p && p.model === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    <span style="display:inline-flex;gap:4px;align-items:center"><span class="sub">€</span><input type="text" inputmode="decimal" id="${prefix}Amount" aria-label="Bedrag" placeholder="bedrag" value="${p ? String(p.amount).replace('.', ',') : ''}" style="max-width:90px"></span>
+    <span id="${prefix}MaxBox" style="display:inline-flex;gap:4px;align-items:center" ${p && p.model === 'vast' ? 'hidden' : ''}><span class="sub">max €</span><input type="text" inputmode="decimal" id="${prefix}Max" aria-label="Maximum" placeholder="optioneel" value="${p && p.max !== null && p.max !== undefined ? String(p.max).replace('.', ',') : ''}" style="max-width:110px"></span>`;
+  const priceFrom = (prefix) => ({ model: $(prefix + 'Model').value, amount: $(prefix + 'Amount').value.trim(), max: ($(prefix + 'Model').value === 'kind' && $(prefix + 'Max').value.trim()) || null });
+  const priceText = (p) => (p.model === 'vast' ? `${euro(p.amount)} per maand` : `${euro(p.amount)} per kind${p.max !== null && p.max !== undefined ? `, max ${euro(p.max)}` : ''}`);
+  // Het veld voor het maximum hoort alleen bij per kind.
+  document.addEventListener('change', (ev) => { const id = ev.target.id || ''; if (id.endsWith('Model') && $(id.slice(0, -5) + 'MaxBox')) $(id.slice(0, -5) + 'MaxBox').hidden = ev.target.value === 'vast'; });
+  const priceRow = (label, prefix, p) => `<div class="entry" style="flex-wrap:wrap;gap:6px;align-items:center"><div style="min-width:160px;flex:1">${label}</div><div style="display:flex;gap:6px;flex-wrap:wrap">${priceInputs(prefix, p)}</div></div>`;
+  async function loadBilling() {
+    $('billingCard').hidden = !can('orgs:manage');
+    if (!can('orgs:manage')) return;
+    const r = await guard(() => api('GET', 'billing/pricing'));
+    if (!r) return;
+    pricing = r.pricing; moduleList = r.modules;
+    $('pricingForm').innerHTML = priceRow('<strong>Basis</strong>', 'prB', pricing.basis)
+      + moduleList.map((m) => priceRow(`Module <strong>${esc(m.name)}</strong><div class="sub">${esc(m.description)}</div>`, `prM_${m.key}`, pricing.modules[m.key])).join('');
+    if (!$('billMonth').value) $('billMonth').value = monthKeyAgo(1);
+    loadBillList();
+  }
+  $('pricingSave').onclick = async () => {
+    $('pricingOk').textContent = ''; $('pricingErr').textContent = '';
+    try {
+      const r = await api('PUT', 'billing/pricing', { basis: priceFrom('prB'), modules: Object.fromEntries(moduleList.map((m) => [m.key, priceFrom(`prM_${m.key}`)])) });
+      pricing = r.pricing; $('pricingOk').textContent = 'Opgeslagen.'; loadBillList();
+    } catch (e) { if (!e.noAccess) $('pricingErr').textContent = e.message; }
+  };
+  async function loadBillList() {
+    const m = $('billMonth').value;
+    if (!m) return;
+    const r = await guard(() => api('GET', `billing?month=${m}`));
+    if (!r || $('billMonth').value !== m) return;
+    $('billList').innerHTML = r.organisations.length ? `<table><tr><th>Organisatie</th><th class="num">Actieve kinderen</th><th>Berekening</th><th class="num">Bedrag</th></tr>${r.organisations.map((o) => `<tr><td>${esc(o.name)}${o.note ? `<div class="sub">${esc(o.note)}</div>` : ''}</td><td class="num">${o.active}</td><td>${o.lines.map((l) => `<div class="sub">${esc(l.name)}: ${l.trial ? `proef t/m ${esc(l.trialUntil)}` : `${esc(priceText(l.price))}${l.own ? ' (afspraak)' : ''}`} → ${euro(l.amount)}</div>`).join('')}${o.discount ? `<div class="sub">Korting ${String(o.discountPct).replace('.', ',')}% → −${euro(o.discount)}</div>` : ''}${o.free ? `<div class="sub">Gratis t/m ${esc(o.freeUntil)}</div>` : ''}</td><td class="num">${euro(o.total)}</td></tr>`).join('')}
+      <tr><th>Totaal</th><th></th><th></th><th class="num">${euro(r.total)}</th></tr></table>` : '<div class="empty">Geen actieve organisaties.</div>';
+  }
+  $('billMonth').onchange = loadBillList;
+  // Modules en prijsafspraak van één organisatie bewerken.
+  async function openPlan(id) {
+    const o = orgs.find((x) => x.id === id), r = await guard(() => api('GET', `organisations/${id}/plan`));
+    if (!r || !o) return;
+    if (!pricing) await loadBilling();
+    const plan = r.plan, pr = plan.pricing || {};
+    const box = $('orgPlan');
+    box.hidden = false; box.dataset.org = id;
+    const own = (key, p, def) => `<div class="entry" style="flex-wrap:wrap;gap:6px;align-items:center"><label class="chk" style="min-width:200px;flex:1"><input type="checkbox" id="plOwn_${key}" ${p ? 'checked' : ''}> Eigen prijs voor ${key === 'basis' ? 'de basis' : esc((moduleList.find((m) => m.key === key) || {}).name || key)} <span class="sub">(standaard ${esc(priceText(def))})</span></label><div style="display:flex;gap:6px;flex-wrap:wrap">${priceInputs(`plP_${key}`, p || def)}</div></div>`;
+    box.innerHTML = `<h3 style="margin-top:0">Modules en prijs: ${esc(o.name)}</h3>
+      ${moduleList.map((m) => { const x = (plan.modules || {})[m.key] || {}; return `<div class="entry" style="flex-wrap:wrap;gap:6px;align-items:center"><label class="chk" style="flex:1;min-width:200px"><input type="checkbox" id="plOn_${m.key}" ${x.on ? 'checked' : ''}> Module <strong>${esc(m.name)}</strong></label><label style="margin:0">proef t/m <input type="month" id="plTrial_${m.key}" value="${esc(x.trialUntil || '')}" style="max-width:180px"></label></div>`; }).join('')}
+      <h3 class="subhead">Afwijkende afspraak</h3>
+      ${own('basis', pr.basis, pricing.basis)}${moduleList.map((m) => own(m.key, (pr.modules || {})[m.key], pricing.modules[m.key])).join('')}
+      <div class="grid2" style="margin-top:6px"><div><label for="plDiscount">Korting op het totaal (%)</label><input type="text" inputmode="decimal" id="plDiscount" value="${pr.discountPct ? String(pr.discountPct).replace('.', ',') : ''}"></div>
+        <div><label for="plFree">Gratis t/m</label><input type="month" id="plFree" value="${esc(pr.freeUntil || '')}"></div>
+        <div class="wide"><label for="plNote">Notitie (bijvoorbeeld de afspraak)</label><input type="text" id="plNote" maxlength="200" value="${esc(pr.note || '')}"></div></div>
+      <div style="display:flex;gap:6px;margin-top:8px"><button class="btn small" id="plSave" type="button">Opslaan</button><button class="btn secondary small" id="plClose" type="button">Sluiten</button></div>
+      <div class="err" id="plErr"></div>`;
+    $('plClose').onclick = () => { box.hidden = true; box.innerHTML = ''; };
+    $('plSave').onclick = async () => {
+      $('plErr').textContent = '';
+      const body = {
+        modules: Object.fromEntries(moduleList.map((m) => [m.key, { on: $(`plOn_${m.key}`).checked, trialUntil: $(`plTrial_${m.key}`).value || null }])),
+        pricing: { basis: $('plOwn_basis').checked ? priceFrom('plP_basis') : null,
+          modules: Object.fromEntries(moduleList.filter((m) => $(`plOwn_${m.key}`).checked).map((m) => [m.key, priceFrom(`plP_${m.key}`)])),
+          discountPct: $('plDiscount').value.trim().replace(',', '.') || 0, freeUntil: $('plFree').value || null, note: $('plNote').value },
+      };
+      try { await api('PUT', `organisations/${id}/plan`, body); box.hidden = true; box.innerHTML = ''; showOrgMsg(`<p class="hint">Modules en prijs van <strong>${esc(o.name)}</strong> opgeslagen.</p>`); loadBillList(); }
+      catch (e) { if (!e.noAccess) $('plErr').textContent = e.message; }
+    };
+    box.scrollIntoView({ block: 'nearest' });
+  }
 
   // --- Import uit het Excel-planningsbestand (platformbeheer) ---
   let importB64 = null;
@@ -3277,6 +3364,7 @@
     showUser();
     applyRole();
     loadOrgs();
+    loadBilling();
     if (me && !me.organisation) return;   // alleen platformbeheer: er zijn geen gegevens om te laden
     const [children, settings] = await Promise.all([guard(() => api('GET', 'children')), guard(() => api('GET', 'settings'))]);
     if (children) state.children = children;

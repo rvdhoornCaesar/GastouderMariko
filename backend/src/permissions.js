@@ -23,6 +23,11 @@ function require_(user, permission) {
 // Niemand deelt of beheert rechten boven zijn eigen rol: een beheerder kan geen hogere rol toekennen dan hij zelf heeft.
 const level = (role) => ROLES.indexOf(role) + 1;   // onbekende rol: 0
 const canManageRole = (user, role) => !!user && level(user.role) > 0 && level(role) > 0 && level(user.role) >= level(role);
+// Modules (zie billing.js): een functie uit een module mag alleen als die module voor de actieve organisatie aanstaat, bovenop het recht van de rol.
+const hasModule = (user, key) => !!user && Array.isArray(user.modules) && user.modules.includes(key);
+function requireModule(user, key) {
+  if (!hasModule(user, key)) throw new HttpError(403, 'Deze module staat niet aan voor je organisatie.', { code: 'module_off', module: key });
+}
 const assignableRoles = (role) => ROLES.filter((r) => level(role) > 0 && level(r) <= level(role));
 
-module.exports = { ROLES, permissionsOf, permissionsFor, can, canManageRole, assignableRoles, require: require_ };
+module.exports = { hasModule, requireModule, ROLES, permissionsOf, permissionsFor, can, canManageRole, assignableRoles, require: require_ };

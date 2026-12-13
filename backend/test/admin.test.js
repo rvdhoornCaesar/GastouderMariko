@@ -174,3 +174,46 @@ test('platformbeheerder zonder lidmaatschap kan geen gegevens van een organisati
   for (const fn of [h.listChildren, h.getSettings, h.listAccounts]) await assert.rejects(run(fn, platform), { status: 403 });
   await assert.rejects(run(h.createChild, platform, { body: { firstName: 'X', contracts: [] } }), { status: 403 });
 });
+
+test('modules en prijzen: alleen platformbeheer, plan per organisatie, maandbedrag uit actieve kinderen (uren of 0-registratie)', async () => {
+  for (const fn of [a.getPricing, a.putPricing, a.getPlan, a.putPlan, a.billingOverview]) {
+    await assert.rejects(run(fn, beheerderVan('main'), { params: { id: 'main' }, query: { month: '2027-05' }, body: {} }), { status: 403 });
+  }
+  // standaardprijzen: eerst de standaard uit de code, daarna aan te passen
+  assert.deepEqual((await run(a.getPricing, platform)).jsonBody.pricing.basis, { model: 'kind', amount: 1, max: 10 });
+  await run(a.putPricing, platform, { body: { basis: { model: 'kind', amount: 1, max: 3 }, modules: { documenten: { model: 'vast', amount: 2.5 }, financieel: { model: 'kind', amount: 0.5, max: 4 } } } });
+  // een organisatie met drie kinderen: één met uren, één met een 0-registratie, één zonder iets
+  const org = (await run(a.createOrganisation, platform, { body: { name: 'Prijs Gastouder' } })).jsonBody.organisation.id;
+  const r = base.forInstance(org), u = beheerderVan(org);
+  await r.saveOrganisation({ ...(await r.getOrganisation(org)), needsAgency: false });
+  const kid = async (n) => (await run(h.createChild, u, { body: { firstName: n, contracts: [{ start: '2027-01-01', end: '2027-12-31' }] } })).jsonBody;
+  const k1 = await kid('Een'), k2 = await kid('Twee'); await kid('Drie');
+  await run(h.createEntry, u, { body: { date: '2027-05-04', contractId: k1.contracts[0].id, start: '08:00', end: '12:00' } });
+  await run(h.createEntry, u, { body: { date: '2027-05-05', contractId: k1.contracts[0].id, start: '08:00', end: '12:00' } });
+  await run(h.putZeroReg, u, { body: { childId: k2.id, month: '2027-05', zero: true } });
+  const row = async (month) => (await run(a.billingOverview, platform, { query: { month } })).jsonBody.organisations.find((x) => x.id === org);
+  let x = await row('2027-05');
+  assert.deepEqual([x.active, x.total, x.lines.length], [2, 2, 1]);   // alleen de basis: 2 kinderen × € 1
+  assert.equal(JSON.stringify(x).includes('Een'), false);   // geen namen van kinderen
+  // modules aanzetten (documenten met proef t/m mei), en een eigen prijsafspraak
+  await assert.rejects(run(a.putPlan, platform, { params: { id: org }, body: { modules: { iets: { on: true } } } }), { status: 400 });
+  await assert.rejects(run(a.putPlan, platform, { params: { id: 'bestaatniet' }, body: {} }), { status: 404 });
+  await run(a.putPlan, platform, { params: { id: org }, body: { modules: { documenten: { on: true, trialUntil: '2027-05' }, financieel: { on: true } }, pricing: { discountPct: 10 } } });
+  x = await row('2027-05');
+  assert.deepEqual(x.lines.map((l) => [l.key, l.amount, l.trial]), [['basis', 2, false], ['documenten', 0, true], ['financieel', 1, false]]);
+  assert.deepEqual([x.subtotal, x.discount, x.total], [3, 0.3, 2.7]);
+  x = await row('2027-06');   // geen uren in juni: basis en financieel per kind € 0, documenten vast € 2,50 (proef voorbij)
+  assert.deepEqual([x.active, x.total], [0, 2.25]);
+  assert.deepEqual((await run(a.getPlan, platform, { params: { id: org } })).jsonBody.plan.pricing.discountPct, 10);
+  // de modules staan in de context van een lid (voor de rechten), en requireModule gebruikt ze
+  await base.saveMembership({ orgId: org, email: u.email, role: 'beheerder' });
+  const ctx = await resolveContext({ repo: base, email: u.email, requested: org, platformAdmin: false });
+  assert.deepEqual(ctx.modules, ['documenten', 'financieel']);
+  const perm = require('../src/permissions');
+  assert.doesNotThrow(() => perm.requireModule({ ...u, modules: ctx.modules }, 'documenten'));
+  assert.throws(() => perm.requireModule({ ...u, modules: [] }, 'documenten'), (e) => e.status === 403);
+  // definitief verwijderen haalt ook het plan weg
+  await run(a.deleteOrganisation, platform, { params: { id: org } });
+  await run(a.purgeOrganisation, platform, { params: { id: org }, body: { confirm: org }, now: new Date(Date.now() + 40 * DAY) });
+  assert.equal(await base.getPlan(org), null);
+});

@@ -787,7 +787,7 @@ async function me({ user, repo }) {
     if (name) { prefs = { ...prefs, name }; await repo.setUserPrefs(user.email, prefs); }
   }
   return { status: 200, jsonBody: { prefs: { theme: THEMES.includes(prefs.theme) ? prefs.theme : 'auto', name: prefs.name || '' }, kind: user.kind, email: user.email, name: user.name, role: user.role, platformAdmin: !!user.platformAdmin,
-    organisation: user.organisation, organisations: user.organisations || [],
+    organisation: user.organisation, organisations: user.organisations || [], modules: user.modules || [],
     permissions: perm.permissionsFor(user), assignableRoles: perm.assignableRoles(user.role), mustChange: user.mustChange, totp: !!user.totp } };
 }
 
