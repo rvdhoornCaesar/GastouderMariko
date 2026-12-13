@@ -56,7 +56,7 @@ De gegevens van een administratie (kinderen, contracten, uren en instellingen) s
 | PUT / DELETE | `/api/bank/accounts/{id}` | rekening wijzigen / verwijderen met al haar regels (beheerder) |
 | POST | `/api/bank/import` | afschrift importeren `{accountId, content}` (tekst van een CSV of CAMT.053), geeft `{added, skipped, from, to}` (beheerder) |
 | GET | `/api/bank/transactions?year=JJJJ` | bankregels (beheerder) |
-| PUT / DELETE | `/api/bank/transactions/{id}` | regel aan/uit, soort of kostenpost `{include?, category?, costId?}` / verwijderen (beheerder) |
+| PUT / DELETE | `/api/bank/transactions/{id}` | regel aan/uit, soort of kostenpost `{include?, category?, costId?}`; bij een bijschrijving verdeling `{allocations: [{childId, month, amount}]}` of `{ignore}` / verwijderen (beheerder) |
 | POST | `/api/import/planning` | eenmalige import uit het Excel-planningsbestand (`{ file: <xlsx als base64>, apply? }`; alleen platformbeheerder die lid-beheerder is van de huidige organisatie; zonder `apply` alleen een voorbeeld) |
 | PUT | `/api/settings/care-types` | welke soorten opvang de gastouder doet (`{ careTypes: ['gastouder','bso'] }`; alleen soorten die een van haar bureaus aanbiedt; beheerder) |
 | PUT | `/api/settings/hours-login` | inloggegevens van de gastouder voor het urensysteem van een bureau (`{ agencyId, username, password? }`, zonder `password` blijft het opgeslagen wachtwoord staan; `{ agencyId, remove: true }` verwijdert; alleen bij een aangesloten bureau met urensysteem; beheerder). Het antwoord (en `GET settings`, veld `hoursLogins`) bevat alleen `agencyId`, `username`, `hasPassword`, `updatedAt`, `updatedBy`, nooit het wachtwoord |
@@ -284,7 +284,21 @@ Staat de module *Financieel plus* aan (Admin → Organisaties → *Modules en pr
   - **Kostenpost:** koppel de regel aan een handmatige kostenpost van dat jaar (posten met hetzelfde bedrag staan bovenaan). Dan telt alleen de kostenpost, die in de lijst *gekoppeld aan bank* krijgt; niet-gekoppelde posten heten *handmatig*. Een kostenpost hoort bij hoogstens één regel. Verwijder je de kostenpost, dan telt de regel weer zelf mee.
   - **✕:** de regel verwijderen.
 - **In het jaaroverzicht** tellen afgeschreven regels die meetellen en niet gekoppeld zijn als kosten, met hun soort. Bijgeschreven regels (zoals de uitbetaling van het bureau) tellen niet mee, want de opbrengst komt uit de uren.
-- **Later:** bijgeschreven regels koppelen aan de uitbetalingen van het bureau, en PSD2 via een vergunde partij.
+- **Betalingen van het bureau:** bijgeschreven regels koppel je aan kinderen en maanden (veld `allocations` van de bankregel: `[{childId, month, amount}]`).
+  - **Verwacht** per kind per maand is het bedrag uit *Opbrengst per kind per maand*, voor maanden tot en met deze maand.
+  - **Voorstellen**, hoogstens drie, het beste eerst:
+    - het bedrag is gelijk aan wat er voor één kind nog openstaat;
+    - of aan de som voor 2 tot 4 kinderen in dezelfde maand. Kinderen uit hetzelfde gezin (zelfde achternaam of oudernaam) gaan voor.
+    - Bij geen passend bedrag maar wel kinderen van eerder volgt een verdeling over hun oudste openstaande maanden (deelbetaling).
+  - **Wat telt mee bij het voorstel:**
+    - De app kijkt naar de vier maanden tot en met de maand van betalen; de maand ervoor gaat voor.
+    - De app leert van eerdere koppelingen: bij dezelfde tegenrekening, dezelfde tegenpartij of hetzelfde betalingsnummer in de omschrijving (5 of meer cijfers) gaan de kinderen van toen voor. Dat werkt ook als er bij broertjes en zusjes maar één nummer staat.
+    - Een naam van de tegenpartij die lijkt op de achternaam of een oudernaam telt ook mee.
+  - **Zelf verdelen:** per regel kind, maand en bedrag. Het totaal mag niet hoger zijn dan het bedrag van de bijschrijving; een rest mag openblijven.
+  - **Geen opvang:** de regel overslaan (`ignore`).
+  - **Ontvangen per kind:** per maand het ontvangen tegenover het verwachte bedrag, groen (betaald), geel (deels) of rood (open).
+  - **Status:** is een kind in een maand helemaal betaald, dan krijgt het de status *betaald*. Weghalen van een koppeling zet de status niet terug.
+- **Later:** PSD2 via een vergunde partij.
 
 ### Past het?
 Het tabblad **Past het?** (voor elke rol; er wordt niets opgeslagen) test of een extra kind of een ander rooster past:
