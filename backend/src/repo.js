@@ -40,7 +40,7 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
     return out;
   };
 
-  const orgOf = (r) => ({ id: r.rowKey, name: r.name, status: r.status || 'active', createdAt: r.createdAt || '', deletedAt: r.deletedAt || '', needsAgency: r.needsAgency === true });
+  const orgOf = (r) => ({ id: r.rowKey, name: r.name, status: r.status || 'active', createdAt: r.createdAt || '', deletedAt: r.deletedAt || '', ...(r.deletedBy ? { deletedBy: r.deletedBy } : {}), needsAgency: r.needsAgency === true });
   // Soorten opvang van een bureau (komma-gescheiden in de tabel); oude bureaus zonder veld doen gastouderopvang.
   const hoursSystemOf = (v) => (v === 'portabase' ? v : '');   // urensysteem van een bureau; leeg = geen (ook voor bestaande rijen)
   const agencyTypes = (v) => { const t = String(v || 'gastouder').split(',').filter((x) => x === 'gastouder' || x === 'bso'); return t.length ? t : ['gastouder']; };
@@ -193,7 +193,7 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
     },
     async saveOrganisation(o) {
       if (!INSTANCE_ID.test(o.id)) throw new Error('Ongeldige administratie.');
-      await (await table('organisations')).upsertEntity({ partitionKey: 'organisations', rowKey: o.id, name: o.name, status: o.status || 'active', createdAt: o.createdAt || '', deletedAt: o.deletedAt || '', needsAgency: o.needsAgency === true }, 'Replace');
+      await (await table('organisations')).upsertEntity({ partitionKey: 'organisations', rowKey: o.id, name: o.name, status: o.status || 'active', createdAt: o.createdAt || '', deletedAt: o.deletedAt || '', deletedBy: o.deletedBy || '', needsAgency: o.needsAgency === true }, 'Replace');
     },
     async deleteOrganisation(id) {
       if (!INSTANCE_ID.test(id)) return;

@@ -10,7 +10,7 @@ const { HttpError } = require('./errors');
 // Platformbeheer (user.platformAdmin) staat los van een organisatie: het geeft het admin-tabblad, maar geen toegang tot de gegevens
 // van een organisatie. Daarvoor moet je lid zijn van die organisatie.
 const GEBRUIKER = ['entries:read', 'entries:write', 'children:read', 'settings:read', 'documents:read'];
-const BEHEERDER = [...GEBRUIKER, 'children:write', 'settings:write', 'accounts:manage', 'data:export', 'documents:write', 'costs:read', 'costs:write'];
+const BEHEERDER = [...GEBRUIKER, 'children:write', 'settings:write', 'accounts:manage', 'data:export', 'documents:write', 'costs:read', 'costs:write', 'org:delete'];
 const PERMISSIONS = { gebruiker: GEBRUIKER, beheerder: BEHEERDER };
 const PLATFORM = ['admin:view', 'orgs:manage', 'import:run'];
 const ROLES = Object.keys(PERMISSIONS);
