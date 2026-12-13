@@ -242,6 +242,7 @@
     <button data-tab="kalender">Kalender</button>
     <button data-tab="financieel">Financieel</button>
     <button data-tab="past">Past het?</button>
+    <button data-tab="documenten" data-perm="documents:read" data-module="documenten" hidden>Documenten</button>
     <button data-tab="kinderen" data-perm="children:write" hidden>Kinderen</button>
     <button data-tab="instellingen" data-perm="settings:write" hidden>Instellingen</button>
     <button data-tab="account" data-local="1" hidden>Account</button>
@@ -459,6 +460,28 @@
   </section>
 
   <!-- PAST HET? -->
+  <section id="tab-documenten" hidden>
+    <form class="card" id="docForm" hidden>
+      <h2 id="docFormTitle">Document toevoegen</h2>
+      <p class="hint" id="docFormHint">Bijvoorbeeld de getekende risico-inventarisatie (RI), het pedagogisch beleids- of ontwikkelplan, het vluchtplan, een betaalbewijs van ouders, je VOG of EHBO-certificaat. Pdf, foto (jpg, png, heic), Word, Excel of tekst, hoogstens 10 MB. Met een vervaldatum zie je hier op tijd wanneer iets vernieuwd moet worden.</p>
+      <div class="grid2">
+        <div class="wide" id="docFileBox"><label for="docFile">Bestand</label><input type="file" id="docFile" accept=".pdf,.jpg,.jpeg,.png,.heic,.doc,.docx,.xls,.xlsx,.txt"></div>
+        <div><label for="docCat">Soort</label><select id="docCat"></select></div>
+        <div><label for="docTitle">Titel</label><input type="text" id="docTitle" maxlength="120" required></div>
+        <div><label for="docKid">Kind (optioneel)</label><select id="docKid"></select></div>
+        <div><label for="docExpires">Vervaldatum (optioneel)</label><input type="date" id="docExpires"></div>
+        <div class="wide"><label for="docNote">Notitie (optioneel)</label><input type="text" id="docNote" maxlength="500"></div>
+        <div class="wide" style="display:flex;gap:6px"><button class="btn" id="docSave">Uploaden</button><button class="btn secondary" type="button" id="docCancel" hidden>Annuleren</button></div>
+      </div>
+      <div class="ok" id="docOk"></div><div class="err" id="docErr"></div>
+    </form>
+    <div class="card">
+      <h2>Documenten</h2>
+      <div id="docWarn"></div>
+      <div id="docList"></div>
+    </div>
+  </section>
+
   <section id="tab-past" hidden>
     <div class="card">
       <h2>Past het?</h2>
@@ -1073,8 +1096,9 @@
   // --- tabs ---
   document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click', () => {
     document.querySelectorAll('nav button').forEach((x) => x.classList.toggle('active', x === b));
-    ['uren', 'overzicht', 'kalender', 'financieel', 'past', 'kinderen', 'instellingen', 'account', 'admin'].forEach((t) => $('tab-' + t).hidden = t !== b.dataset.tab);
+    ['uren', 'overzicht', 'kalender', 'financieel', 'past', 'documenten', 'kinderen', 'instellingen', 'account', 'admin'].forEach((t) => $('tab-' + t).hidden = t !== b.dataset.tab);
     render();
+    if (b.dataset.tab === 'documenten') loadDocs();
   }));
 
   // --- uren tab ---
@@ -3001,7 +3025,7 @@
     document.querySelectorAll('nav button').forEach((b) => {
       const t = b.dataset.tab;
       if (noOrg) b.hidden = !((t === 'admin' && can('admin:view')) || (t === 'account' && me.kind === 'local'));
-      else if (b.dataset.perm) b.hidden = !can(b.dataset.perm);
+      else if (b.dataset.perm) b.hidden = !can(b.dataset.perm) || (!!b.dataset.module && !hasModule(b.dataset.module));
       else if (b.dataset.local) b.hidden = !(me && me.kind === 'local');
       else b.hidden = false;
     });
@@ -3012,6 +3036,93 @@
     renderOrg();
     $('accountInfo').textContent = me ? `Ingelogd als ${me.email} (${ROLE_LABELS[me.role] || me.role}).` : '';
   }
+
+  // --- Module Documenten (alleen als de module aanstaat voor de organisatie; zie backend/src/documents.js) ---
+  const hasModule = (key) => !!(me && (me.modules || []).includes(key));
+  const DOC_CAT = { ri: 'Risico-inventarisatie (RI)', beleidsplan: 'Pedagogisch beleids- of ontwikkelplan', vluchtplan: 'Vluchtplan', betaalbewijs: 'Betaalbewijs', vog: 'VOG', ehbo: 'EHBO-certificaat', contract: 'Contract', overig: 'Overig' };
+  let docs = [], docEdit = null;
+  const kb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1).replace('.', ',')} MB` : `${Math.max(1, Math.round(n / 1024))} kB`);
+  const daysUntil = (d) => Math.round((new Date(d + 'T12:00') - new Date(iso(new Date()) + 'T12:00')) / 86400000);
+  async function loadDocs() {
+    if (!hasModule('documenten') || !can('documents:read')) return;
+    const r = await guard(() => api('GET', 'documents'));
+    if (r) { docs = r.documents; renderDocs(); }
+  }
+  function resetDocForm() {
+    docEdit = null;
+    $('docForm').reset();
+    $('docFormTitle').textContent = 'Document toevoegen'; $('docSave').textContent = 'Uploaden';
+    $('docFileBox').hidden = false; $('docCancel').hidden = true;
+  }
+  function renderDocs() {
+    const edit = can('documents:write');
+    $('docForm').hidden = !edit;
+    const kidName = (id) => { const c = state.children.find((x) => x.id === id); return c ? c.name : ''; };
+    if (edit) {
+      const cat = $('docCat').value, kid = $('docKid').value;
+      $('docCat').innerHTML = Object.entries(DOC_CAT).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('');
+      $('docKid').innerHTML = `<option value="">(geen)</option>${[...state.children].sort((a, b) => a.name.localeCompare(b.name, 'nl')).map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}`;
+      if (cat) $('docCat').value = cat;
+      $('docKid').value = kid;
+    }
+    // Vervaldatums: verlopen of binnen 60 dagen.
+    const due = docs.filter((d) => d.expires && daysUntil(d.expires) <= 60).sort((a, b) => a.expires.localeCompare(b.expires));
+    $('docWarn').innerHTML = due.map((d) => { const n = daysUntil(d.expires); return `<div class="${n < 0 ? 'err' : 'warn'}" style="margin-bottom:6px">${esc(d.title)}: ${n < 0 ? `verlopen op ${nlDate(d.expires)}` : n === 0 ? 'verloopt vandaag' : `verloopt over ${n} dag${n === 1 ? '' : 'en'} (${nlDate(d.expires)})`}.</div>`; }).join('');
+    const groups = Object.keys(DOC_CAT).map((k) => [k, docs.filter((d) => d.category === k)]).filter(([, l]) => l.length);
+    $('docList').innerHTML = groups.length ? groups.map(([k, l]) => `<h3 class="subhead">${esc(DOC_CAT[k])}</h3>${l.map((d) => `<div class="entry" style="flex-wrap:wrap"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(d.title)}${d.expires ? `<span class="tag">tot ${nlDate(d.expires)}</span>` : ''}</div>
+      <div class="meta">${esc(d.fileName)} · ${kb(d.size)}${d.childId ? ` · ${esc(kidName(d.childId) || 'kind verwijderd')}` : ''} · ${nlDate(d.at.slice(0, 10))}</div>${d.note ? `<div class="meta note">${esc(d.note)}</div>` : ''}</div>
+      <div class="act"><button class="btn secondary small" type="button" data-docdl="${esc(d.id)}">Downloaden</button>${edit ? `<button class="link" type="button" data-docedit="${esc(d.id)}" title="Wijzigen">✎</button><button class="link" type="button" data-docdel="${esc(d.id)}" title="Verwijderen">✕</button>` : ''}</div></div>`).join('')}`).join('')
+      : '<div class="empty">Nog geen documenten.</div>';
+  }
+  $('docTitle').addEventListener('focus', () => { const f = $('docFile').files[0]; if (!$('docTitle').value && f) $('docTitle').value = f.name.replace(/\.[^.]+$/, ''); });
+  $('docFile').addEventListener('change', () => { const f = $('docFile').files[0]; if (f && !$('docTitle').value) $('docTitle').value = f.name.replace(/\.[^.]+$/, ''); });
+  $('docCancel').onclick = () => { resetDocForm(); $('docErr').textContent = ''; };
+  $('docForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault(); $('docOk').textContent = ''; $('docErr').textContent = '';
+    const meta = { title: $('docTitle').value, category: $('docCat').value, childId: $('docKid').value || null, expires: $('docExpires').value || null, note: $('docNote').value };
+    try {
+      if (docEdit) {
+        await api('PUT', `documents/${docEdit}`, meta);
+        $('docOk').textContent = 'Opgeslagen.';
+      } else {
+        const f = $('docFile').files[0];
+        if (!f) throw new Error('Kies een bestand.');
+        if (f.size > 10 * 1024 * 1024) throw new Error('Het bestand is te groot (hoogstens 10 MB).');
+        $('docSave').disabled = true;
+        await api('POST', 'documents', { ...meta, fileName: f.name, file: await fileToBase64(f) });
+        $('docOk').textContent = `${f.name} is opgeslagen.`;
+      }
+      resetDocForm();
+      await loadDocs();
+    } catch (e) { if (!e.noAccess) $('docErr').textContent = e.message; }
+    $('docSave').disabled = false;
+  });
+  $('docList').addEventListener('click', async (ev) => {
+    const d = ev.target.dataset;
+    const doc = docs.find((x) => x.id === (d.docdl || d.docedit || d.docdel));
+    if (!doc) return;
+    if (d.docdl) {   // downloaden: als bestand opslaan (de server stuurt het altijd als bijlage)
+      busy(1);
+      try {
+        const r = await fetch(`${apiBase()}documents/${doc.id}/file`, { headers: reqHeaders() });
+        if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `Downloaden mislukt (${r.status}).`); }
+        const url = URL.createObjectURL(await r.blob());
+        const a = document.createElement('a'); a.href = url; a.download = doc.fileName; document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+      } catch (e) { alert(e.message); } finally { busy(-1); }
+    } else if (d.docedit) {
+      docEdit = doc.id;
+      $('docFormTitle').textContent = `Wijzigen: ${doc.fileName}`; $('docSave').textContent = 'Opslaan';
+      $('docFileBox').hidden = true; $('docCancel').hidden = false;
+      $('docCat').value = doc.category; $('docTitle').value = doc.title; $('docKid').value = doc.childId || '';
+      $('docExpires').value = doc.expires || ''; $('docNote').value = doc.note || '';
+      $('docOk').textContent = ''; $('docErr').textContent = '';
+      $('docForm').scrollIntoView({ block: 'nearest' });
+    } else if (d.docdel) {
+      if (!confirm(`"${doc.title}" verwijderen?\n\nHet bestand is daarna alleen nog door de beheerder van het platform terug te halen (tot 30 dagen).`)) return;
+      if (await guard(() => api('DELETE', `documents/${doc.id}`).then(() => true))) { if (docEdit === doc.id) resetDocForm(); await loadDocs(); }
+    }
+  });
 
   // --- Platformbeheer: organisaties (tabblad Admin) ---
   let orgs = [], retentionDays = 30;

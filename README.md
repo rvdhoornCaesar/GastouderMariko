@@ -40,6 +40,11 @@ De gegevens van een administratie (kinderen, contracten, uren en instellingen) s
 | GET/PUT | `/api/billing/pricing` | standaardprijzen (alleen platformbeheer): `{ basis, modules: { documenten, financieel } }`, elke prijs `{ model: 'vast' \| 'kind', amount, max }` (max alleen bij per kind, `null` = geen maximum); het antwoord bevat ook de lijst `modules` |
 | GET/PUT | `/api/organisations/{id}/plan` | modules en prijsafspraak van een organisatie (alleen platformbeheer): `{ modules: { <key>: { on, trialUntil } }, pricing: { basis, modules, discountPct, freeUntil, note } }` (maanden als `JJJJ-MM`, `basis`/een module `null` = standaardprijs) |
 | GET | `/api/billing?month=JJJJ-MM` | maandbedragen van alle actieve organisaties (alleen platformbeheer): aantal actieve kinderen (geen namen), regels, korting en totaal. Er wordt niets gefactureerd |
+| GET | `/api/documents` | documenten van de organisatie (module Documenten; iedereen): `{ documents, categories, maxBytes, types }`; zonder de module 403 met `code: 'module_off'` |
+| POST | `/api/documents` | document uploaden (beheerder): `{ title, category, childId?, expires?, note?, fileName, file (base64) }`, hoogstens 10 MB |
+| PUT | `/api/documents/{id}` | gegevens wijzigen (beheerder): `{ title, category, childId?, expires?, note? }`; het bestand blijft hetzelfde |
+| DELETE | `/api/documents/{id}` | document en bestand verwijderen (beheerder) |
+| GET | `/api/documents/{id}/file` | bestand downloaden (iedereen), altijd als bijlage |
 | POST | `/api/import/planning` | eenmalige import uit het Excel-planningsbestand (`{ file: <xlsx als base64>, apply? }`; alleen platformbeheerder die lid-beheerder is van de huidige organisatie; zonder `apply` alleen een voorbeeld) |
 | PUT | `/api/settings/care-types` | welke soorten opvang de gastouder doet (`{ careTypes: ['gastouder','bso'] }`; alleen soorten die een van haar bureaus aanbiedt; beheerder) |
 | PUT | `/api/settings/hours-login` | inloggegevens van de gastouder voor het urensysteem van een bureau (`{ agencyId, username, password? }`, zonder `password` blijft het opgeslagen wachtwoord staan; `{ agencyId, remove: true }` verwijdert; alleen bij een aangesloten bureau met urensysteem; beheerder). Het antwoord (en `GET settings`, veld `hoursLogins`) bevat alleen `agencyId`, `username`, `hasPassword`, `updatedAt`, `updatedBy`, nooit het wachtwoord |
@@ -62,7 +67,7 @@ Vereist Node.js 22 (`engines` in `backend/package.json`; de bouwstap van Static 
 cd backend
 npm install
 cp local.settings.json.example local.settings.json   # zet bij ALLOWED_USERS het adres dat je in de SWA-emulator invult
-npx azurite-table --location .azurite &              # lokale Table Storage
+npx azurite --location .azurite &                    # lokale Table en Blob Storage (Blob voor de module Documenten)
 cd ..
 swa start frontend --api-location backend --run "cd backend && func start" --api-devserver-url http://localhost:7071
 ```
@@ -217,6 +222,22 @@ Het tabblad **Kalender** toont de uren per kind in drie weergaven, met `‹ ›`
 **Beschikbaarheid:** met de knop *Beschikbaarheid* draait elk overzicht om en toont het per dag hoeveel plekken er nog vrij zijn: het maximum van 6 kinderen tegelijk, min de aanwezige kinderen en de eigen kinderen onder 8 jaar, op het drukste moment van de dag (geschreven en geplande uren). Daaronder staan regels voor de plekken voor jonge kinderen (2–3 jaar, 1 jaar, baby) als die lager zijn. Groen = 2 of meer vrij, oranje = 1 vrij, rood = vol, grijs = gesloten volgens de openingstijden. Week: per dag de blokken met dezelfde aanwezigen; maand: een vak per dag; jaar: een rij per maand met een vakje per dag. Vaste uren per maand hebben geen tijden en tellen hier niet mee.
 
 **Waarschuwing te veel kinderen:** op een dag met te veel kinderen tegelijk (geschreven of gepland: meer dan 6, meer dan 5 jonger dan 4 jaar, meer dan 4 jonger dan 2 jaar of meer dan 2 jonger dan 1 jaar) staat een ⚠️ in alle weergaven en overzichten, met de reden bij het icoon. In de maand staat onder het totaal welke dagen het zijn; in het jaar staat het aantal dagen bij de maand (Kinderen) of een ⚠️ in het dagvakje (Beschikbaarheid).
+
+### Documenten (module)
+Het tabblad **Documenten** staat er alleen als de module *Documenten* aanstaat voor de organisatie (Admin → Organisaties → *Modules en prijs*). Hier bewaart de gastouder bestanden zoals de getekende risico-inventarisatie (RI), het pedagogisch beleids- of ontwikkelplan, het vluchtplan, betaalbewijzen van ouders, het VOG en het EHBO-certificaat. Logica in `backend/src/documents.js`. Documenten automatisch ophalen uit Portabase komt later.
+
+- **Uploaden (beheerder):** kies een bestand, een soort (*Risico-inventarisatie*, *Pedagogisch beleids- of ontwikkelplan*, *Vluchtplan*, *Betaalbewijs*, *VOG*, *EHBO-certificaat*, *Contract*, *Overig*) en een titel (wordt voorgevuld met de bestandsnaam). Optioneel kies je een kind, een vervaldatum en een notitie.
+- **Toegestane bestanden:** pdf, jpg, png, heic, doc(x), xls(x) en txt, hoogstens 10 MB. Bij pdf, png, jpg, docx en xlsx controleert de server ook de eerste bytes, zodat een bestand met een verkeerde extensie wordt geweigerd.
+- **Lijst:** per soort, met bestandsnaam, grootte, kind en datum. Iedereen in de organisatie kan downloaden; alleen de beheerder kan wijzigen (✎, alleen de gegevens, niet het bestand) en verwijderen (✕).
+- **Vervaldatum:** boven de lijst staat een melding bij documenten die verlopen zijn of binnen 60 dagen verlopen.
+- **Downloaden:** gaat altijd als bijlage. Het type komt uit een vaste lijst (`nosniff` en een strikte CSP), zodat een bestand nooit als pagina van de app wordt geopend.
+- **Rechten:** `documents:read` (gebruiker en beheerder) en `documents:write` (beheerder), plus `perm.requireModule(user, 'documenten')`. Staat de module uit, dan blijven de documenten bewaard maar zijn ze niet te zien (403). Zet je hem weer aan, dan is alles terug.
+- **Opslag:**
+  - De gegevens staan in de instellingentabel van de organisatie (RowKey `doc:<id>`), zodat de nachtelijke back-up en het herstel per administratie ze meenemen; ook de JSON-export (`documents`).
+  - Het bestand zelf staat in Blob Storage, in hetzelfde opslagaccount (`TABLES_CONNECTION`), in de niet-openbare container `documenten` onder `<administratie>/<id>`. Azure versleutelt het in rust.
+  - Bestanden zitten **niet** in de tabelback-up. Ze vallen onder het **zacht verwijderen** van Blob Storage (infra: 30 dagen voor bestanden en containers). Een per ongeluk verwijderd bestand is in de Azure Portal terug te halen: opslagaccount → Containers → `documenten` → *Verwijderde blobs weergeven* → *Verwijderen ongedaan maken*.
+  - Na het terugzetten van een oude tabelback-up kan een document zonder bestand voorkomen; downloaden meldt dan dat het bestand er niet (meer) is.
+  - Bij definitief verwijderen van een organisatie gaan ook haar bestanden weg.
 
 ### Financieel
 Het tabblad **Financieel** (voor elke rol, net als de bedragen in het Overzicht) toont per jaar, met ‹ › en *Dit jaar* om te wisselen:
