@@ -394,6 +394,25 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
       if (!/^[a-z0-9]{6,20}$/.test(id)) return;
       try { await (await table('settings')).deleteEntity(scope.id, `cost:${id}`); } catch (e) { if (e.statusCode !== 404) throw e; }
     },
+    // Terugkerende kosten (module Financieel plus): één rij per afspraak (RowKey rcost:<id>).
+    async listRecurringCosts() {
+      const t = await table('settings');
+      const rows = own(await collect(t.listEntities({ queryOptions: { filter: `PartitionKey eq '${scope.id}' and RowKey ge 'rcost:' and RowKey lt 'rcost;'` } })));
+      return rows.map((r) => ({ id: r.rowKey.slice(6), ...JSON.parse(r.value) }));
+    },
+    async getRecurringCost(id) {
+      if (!/^[a-z0-9]{6,20}$/.test(id)) return null;
+      try { return { id, ...JSON.parse((await (await table('settings')).getEntity(scope.id, `rcost:${id}`)).value) }; } catch (e) { if (e.statusCode === 404) return null; throw e; }
+    },
+    async saveRecurringCost(r) {
+      const { id, ...rest } = r;
+      if (!/^[a-z0-9]{6,20}$/.test(id)) throw new Error('Ongeldige kostenpost.');
+      await (await table('settings')).upsertEntity({ partitionKey: scope.id, rowKey: `rcost:${id}`, value: JSON.stringify(rest) }, 'Replace');
+    },
+    async deleteRecurringCost(id) {
+      if (!/^[a-z0-9]{6,20}$/.test(id)) return;
+      try { await (await table('settings')).deleteEntity(scope.id, `rcost:${id}`); } catch (e) { if (e.statusCode !== 404) throw e; }
+    },
     // Documenten (module): gegevens in de instellingentabel, het bestand in Blob Storage.
     async listDocuments() {
       const t = await table('settings');

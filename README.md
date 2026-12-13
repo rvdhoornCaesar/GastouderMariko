@@ -48,6 +48,8 @@ De gegevens van een administratie (kinderen, contracten, uren en instellingen) s
 | GET | `/api/costs?year=JJJJ` | kosten (module Financieel plus, beheerder), zonder jaar alles |
 | POST | `/api/costs` | kostenpost toevoegen `{date, amount, category, description, documentId?}` (beheerder) |
 | PUT / DELETE | `/api/costs/{id}` | kostenpost wijzigen of verwijderen (beheerder) |
+| GET / POST | `/api/costs/recurring` | terugkerende kosten opvragen of toevoegen `{start, interval: maand\|kwartaal\|jaar, end?, amount, category, description}` (beheerder) |
+| PUT / DELETE | `/api/costs/recurring/{id}` | terugkerende kosten wijzigen of verwijderen (beheerder) |
 | POST | `/api/import/planning` | eenmalige import uit het Excel-planningsbestand (`{ file: <xlsx als base64>, apply? }`; alleen platformbeheerder die lid-beheerder is van de huidige organisatie; zonder `apply` alleen een voorbeeld) |
 | PUT | `/api/settings/care-types` | welke soorten opvang de gastouder doet (`{ careTypes: ['gastouder','bso'] }`; alleen soorten die een van haar bureaus aanbiedt; beheerder) |
 | PUT | `/api/settings/hours-login` | inloggegevens van de gastouder voor het urensysteem van een bureau (`{ agencyId, username, password? }`, zonder `password` blijft het opgeslagen wachtwoord staan; `{ agencyId, remove: true }` verwijdert; alleen bij een aangesloten bureau met urensysteem; beheerder). Het antwoord (en `GET settings`, veld `hoursLogins`) bevat alleen `agencyId`, `username`, `hasPassword`, `updatedAt`, `updatedBy`, nooit het wachtwoord |
@@ -254,11 +256,12 @@ De begindatum en de vakantie van de gastouder gelden ook hier (er worden geen ur
 #### Kosten en jaaroverzicht (module Financieel plus)
 Staat de module *Financieel plus* aan (Admin → Organisaties → *Modules en prijs*), dan ziet de **beheerder** onder de grafiek nog drie kaarten. Logica in `backend/src/costs.js`.
 
-- **Jaaroverzicht:** per maand de opbrengst, de kosten en het resultaat, met de totalen voor het jaar en de kosten per soort. De opbrengst is het maandtotaal uit *Opbrengst per kind per maand* (geschreven, gepland en vast), alleen voor maanden tot en met de huidige maand. Het overzicht helpt bij de aangifte, maar is geen belastingadvies. Gastouders rekenen geen btw, dus er is geen btw-veld. Met *Afdrukken* gaat het mee op papier.
+- **Jaaroverzicht:** per maand de opbrengst, de kosten en het resultaat, met de kosten per soort. De opbrengst is het maandtotaal uit *Opbrengst per kind per maand* (geschreven, gepland en vast). Maanden na de huidige maand staan schuin en zijn een **verwachting**: de geplande opbrengst min de terugkerende kosten (en eventuele eenmalige kosten met een latere datum). Onderaan staan dan *Tot en met nu* en *Verwacht <jaar>*; voor een voorbij jaar alleen het *Totaal*. Het overzicht helpt bij de aangifte, maar is geen belastingadvies. Gastouders rekenen geen btw, dus er is geen btw-veld. Met *Afdrukken* gaat het mee op papier.
 - **Kosten toevoegen:** datum, bedrag (komma of punt), soort (*Speelgoed en materiaal*, *Eten en drinken*, *Uitjes*, *Inrichting en veiligheid*, *Opleiding en certificaten*, *Verzekeringen*, *Telefoon en internet*, *Vervoer*, *Overig*) en omschrijving. Staat ook de module Documenten aan, dan kies je optioneel een bon of factuur uit Documenten (soort *Bon of factuur (kosten)* staat bovenaan).
-- **Kosten:** de lijst van het gekozen jaar, nieuwste eerst, met ✎ (wijzigen) en ✕ (verwijderen).
+- **Terugkerende kosten:** kies bij *Herhalen* elke maand, elk kwartaal of elk jaar, met de datum van de eerste keer en optioneel een einddatum (*tot en met*). De app rekent de data zelf uit, op dezelfde dag (of de laatste dag van een kortere maand). Voorbije keren tellen mee als kosten, latere als verwachting. Er komen geen losse kostenposten bij, dus niets telt dubbel. Is een afspraak gestopt, zet dan een einddatum: verwijderen haalt de kosten ook uit voorbije jaren. Een terugkerende post blijft terugkerend en een eenmalige blijft eenmalig.
+- **Kosten:** de lijst van het gekozen jaar, met eerst *Terugkerend* (met het bedrag in dat jaar) en dan *Eenmalig* (nieuwste eerst), met ✎ (wijzigen) en ✕ (verwijderen).
 - **Rechten:** `costs:read` en `costs:write`, alleen voor de beheerder, plus `perm.requireModule(user, 'financieel')`. Staat de module uit, dan blijven de kosten bewaard maar zijn ze niet te zien (403).
-- **Opslag:** één rij per kostenpost in de instellingentabel (RowKey `cost:<id>`), dus in de back-up, het herstel per administratie en de JSON-export (`costs`).
+- **Opslag:** één rij per kostenpost in de instellingentabel (RowKey `cost:<id>`, terugkerend `rcost:<id>`), dus in de back-up, het herstel per administratie en de JSON-export (`costs`, `recurringCosts`).
 - **Later:** bankafschriften importeren.
 
 ### Past het?

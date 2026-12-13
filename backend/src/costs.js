@@ -62,4 +62,44 @@ async function deleteCost({ user, repo, params }) {
   return { status: 204 };
 }
 
-module.exports = { COST_CATEGORIES: CATEGORIES, listCosts, createCost, updateCost, deleteCost };
+// Terugkerende kosten (bijvoorbeeld een verzekering per jaar of internet per maand): één rij per afspraak (RowKey rcost:<id>), met een
+// begindatum, een herhaling en optioneel een einddatum. De app rekent de data zelf uit: voorbije keren tellen mee als kosten, latere als
+// verwacht (voorspelling in het jaaroverzicht). Er komen dus geen losse kostenposten bij; zo kan niets dubbel tellen.
+const INTERVALS = ['maand', 'kwartaal', 'jaar'];
+async function parseRecurring(body, repo) {
+  const b = body || {};
+  const { date, ...rest } = await parseCost({ ...b, date: b.start }, repo);
+  if (!INTERVALS.includes(b.interval)) throw bad('Kies hoe vaak de kosten terugkomen.');
+  const end = b.end === null || b.end === undefined || b.end === '' ? null : b.end;
+  if (end !== null && (typeof end !== 'string' || !DATE.test(end))) throw bad('Geef een geldige einddatum op.');
+  if (end !== null && end < date) throw bad('De einddatum ligt vóór de begindatum.');
+  return { start: date, end, interval: b.interval, ...rest };
+}
+
+// GET /api/costs/recurring
+async function listRecurringCosts({ user, repo }) {
+  guard(user, false);
+  const list = (await repo.listRecurringCosts()).sort((a, b) => a.start.localeCompare(b.start) || a.id.localeCompare(b.id));
+  return { status: 200, jsonBody: { recurring: list, intervals: INTERVALS } };
+}
+async function createRecurringCost({ user, repo, body, now = new Date() }) {
+  guard(user, true);
+  const r = { id: crypto.randomBytes(8).toString('hex'), ...(await parseRecurring(body, repo)), by: user.email, at: now.toISOString() };
+  await repo.saveRecurringCost(r);
+  return { status: 201, jsonBody: r };
+}
+async function updateRecurringCost({ user, repo, params, body }) {
+  guard(user, true);
+  const cur = await repo.getRecurringCost(parseCostId(params.id));
+  if (!cur) throw new HttpError(404, 'Terugkerende kosten niet gevonden.');
+  const next = { ...cur, ...(await parseRecurring(body, repo)) };
+  await repo.saveRecurringCost(next);
+  return { status: 200, jsonBody: next };
+}
+async function deleteRecurringCost({ user, repo, params }) {
+  guard(user, true);
+  await repo.deleteRecurringCost(parseCostId(params.id));
+  return { status: 204 };
+}
+
+module.exports = { COST_CATEGORIES: CATEGORIES, listCosts, createCost, updateCost, deleteCost, listRecurringCosts, createRecurringCost, updateRecurringCost, deleteRecurringCost };
