@@ -237,6 +237,18 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
       if (status === 'geen') { try { await t.deleteEntity(scope.id, rowKey); } catch (e) { if (e.statusCode !== 404) throw e; } return; }
       await t.upsertEntity({ partitionKey: scope.id, rowKey, value: JSON.stringify({ status, by, at }) }, 'Replace');
     },
+    // 0-registratie per kind per maand: bewust 0 uren (lopend contract zonder opvang; de ouders betalen alleen de bureaukosten). Eén rij per
+    // kind en maand (RowKey zr:<kind>:<maand>), met wie en wanneer; geen rij = geen 0-registratie. Los van de status (ms:), zodat die blijft.
+    async listZeroRegs() {
+      const t = await table('settings');
+      const rows = own(await collect(t.listEntities({ queryOptions: { filter: `PartitionKey eq '${scope.id}' and RowKey ge 'zr:' and RowKey lt 'zr;'` } })));
+      return rows.map((r) => { const [, childId, month] = r.rowKey.split(':'); return { childId, month, ...JSON.parse(r.value) }; });
+    },
+    async setZeroReg(childId, month, on, by, at) {
+      const t = await table('settings'), rowKey = `zr:${childId}:${month}`;
+      if (!on) { try { await t.deleteEntity(scope.id, rowKey); } catch (e) { if (e.statusCode !== 404) throw e; } return; }
+      await t.upsertEntity({ partitionKey: scope.id, rowKey, value: JSON.stringify({ by, at }) }, 'Replace');
+    },
     // Feestdagen: welke soorten als gesloten gelden (null = de standaardlijst) en de datums waarop je ondanks een feestdag open bent.
     getHolidays: () => getSetting('holidays', null),
     setHolidays: (v) => setSetting('holidays', v),

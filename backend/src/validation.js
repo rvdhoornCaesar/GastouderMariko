@@ -332,6 +332,15 @@ function parseMonthStatus(body) {
   return { childId: b.childId, month: b.month, status: b.status };
 }
 
+// 0-registratie van een kind in een maand aan- of uitzetten.
+function parseZeroReg(body) {
+  const b = body || {};
+  if (typeof b.childId !== 'string' || !ID.test(b.childId)) throw bad('Ongeldig kind.');
+  if (!MONTH.test(b.month || '')) throw bad('Geef een maand op als JJJJ-MM.');
+  if (typeof b.zero !== 'boolean') throw bad('Geef aan of de 0-registratie aan of uit moet.');
+  return { childId: b.childId, month: b.month, zero: b.zero };
+}
+
 // Nederlandse feestdagen die de gastouder als gesloten kan laten gelden. Standaard gesloten: de dagen waarop een kinderopvang meestal dicht is;
 // Goede Vrijdag en Bevrijdingsdag (alleen in lustrumjaren een vrije dag) staan standaard uit.
 const HOLIDAY_KEYS = ['nieuwjaarsdag', 'goedevrijdag', 'eerstepaasdag', 'tweedepaasdag', 'koningsdag', 'bevrijdingsdag', 'hemelvaartsdag', 'eerstepinksterdag', 'tweedepinksterdag', 'eerstekerstdag', 'tweedekerstdag'];
@@ -355,4 +364,4 @@ function parseRole(v) {
   return r;
 }
 
-module.exports = { parseDisplayName, parseHoursUrl, parseHoursLogin, parseHoursSystem, HOURS_SYSTEMS, parseSickDay, parseOrgName, parseAgencyName, parseMonthStatus, MONTH_STATUSES, parseHolidaySettings, HOLIDAY_KEYS, HOLIDAYS_DEFAULT, parseAgencyIds, parseAgencyLinks, parseTypes, parseAgencyRates, CARE_TYPES, parseRole, parseAccountEmail, parseOwnChildren, parseVacations, parseStartDate, DEFAULT_OPENING, parseOpening, parseRates, parseUsers, parseChild, parseEntry, parseMonth, parseId, parseEntryId };
+module.exports = { parseZeroReg, parseDisplayName, parseHoursUrl, parseHoursLogin, parseHoursSystem, HOURS_SYSTEMS, parseSickDay, parseOrgName, parseAgencyName, parseMonthStatus, MONTH_STATUSES, parseHolidaySettings, HOLIDAY_KEYS, HOLIDAYS_DEFAULT, parseAgencyIds, parseAgencyLinks, parseTypes, parseAgencyRates, CARE_TYPES, parseRole, parseAccountEmail, parseOwnChildren, parseVacations, parseStartDate, DEFAULT_OPENING, parseOpening, parseRates, parseUsers, parseChild, parseEntry, parseMonth, parseId, parseEntryId };
