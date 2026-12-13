@@ -75,3 +75,23 @@ test('invoer controleren: datum, bedrag, soort en omschrijving', async () => {
   await assert.rejects(add(u, { description: 'x'.repeat(201) }), { status: 400 });
   assert.deepEqual((await run(c.listCosts, u)).jsonBody.costs, []);
 });
+
+test('terugkerende kosten: toevoegen, wijzigen en verwijderen, met controle van herhaling en einddatum', async () => {
+  const u = beheerder('costd');
+  const body = { start: '2026-01-15', interval: 'maand', amount: '35', category: 'communicatie', description: 'Internet' };
+  await assert.rejects(run(c.listRecurringCosts, gebruiker('costd')), { status: 403 });
+  await assert.rejects(run(c.createRecurringCost, beheerder('costd', []), { body }), (e) => e.status === 403 && e.extra.code === 'module_off');
+  await assert.rejects(run(c.createRecurringCost, u, { body: { ...body, interval: 'week' } }), { status: 400 });
+  await assert.rejects(run(c.createRecurringCost, u, { body: { ...body, start: '' } }), { status: 400 });
+  await assert.rejects(run(c.createRecurringCost, u, { body: { ...body, end: '2025-12-31' } }), (e) => e.status === 400 && /vóór/.test(e.message));
+  const r = (await run(c.createRecurringCost, u, { body })).jsonBody;
+  assert.deepEqual([r.start, r.end, r.interval, r.amount, r.category, r.description], ['2026-01-15', null, 'maand', 35, 'communicatie', 'Internet']);
+  const upd = (await run(c.updateRecurringCost, u, { params: { id: r.id }, body: { ...body, interval: 'jaar', end: '2028-01-14' } })).jsonBody;
+  assert.deepEqual([upd.interval, upd.end, upd.by], ['jaar', '2028-01-14', 'beh@costd.nl']);
+  assert.deepEqual((await run(c.listRecurringCosts, u)).jsonBody.recurring.map((x) => x.id), [r.id]);
+  // losse kosten en terugkerende kosten lopen niet door elkaar
+  assert.deepEqual((await run(c.listCosts, u)).jsonBody.costs, []);
+  await assert.rejects(run(c.updateRecurringCost, beheerder('coste'), { params: { id: r.id }, body }), { status: 404 });
+  assert.equal((await run(c.deleteRecurringCost, u, { params: { id: r.id } })).status, 204);
+  assert.deepEqual((await run(c.listRecurringCosts, u)).jsonBody.recurring, []);
+});

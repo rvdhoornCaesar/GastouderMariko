@@ -187,6 +187,7 @@
   .stsw.st-bg-betaald { background: color-mix(in srgb, var(--ok) 26%, var(--card)); }
   .yearcell small { display: block; color: var(--muted); font-size: .68rem; font-weight: 400; white-space: nowrap; }
   .yearcell.future { color: var(--muted); font-style: italic; }
+  #yearTable tr.future td, #yearTable tr.future th { color: var(--muted); font-style: italic; }
   tr.cur-row td, tr.cur-row th { background: color-mix(in srgb, var(--accent) 12%, transparent); }
   .tip { position: absolute; z-index: 5; pointer-events: none; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
     padding: 8px 10px; font-size: .8rem; box-shadow: 0 4px 14px rgba(0, 0, 0, .18); white-space: nowrap; }
@@ -461,15 +462,17 @@
       <h2 id="yearTitle"></h2>
       <div class="scrollx" id="yearTable"></div>
       <div id="yearCats"></div>
-      <p class="hint" style="margin: 10px 0 0">Opbrengst = het bedrag uit de tabel hierboven (geschreven, gepland en vast) voor maanden tot en met deze maand; latere maanden tellen nog niet mee. Dit overzicht helpt bij de aangifte inkomstenbelasting, maar is geen belastingadvies: controleer de bedragen met de jaaropgave van het gastouderbureau en vraag bij twijfel een adviseur.</p>
+      <p class="hint" style="margin: 10px 0 0">Opbrengst = het bedrag uit de tabel hierboven (geschreven, gepland en vast). Maanden na deze maand zijn <em>verwacht</em> (schuin): de geplande opbrengst en de terugkerende kosten. Dit overzicht helpt bij de aangifte inkomstenbelasting, maar is geen belastingadvies: controleer de bedragen met de jaaropgave van het gastouderbureau en vraag bij twijfel een adviseur.</p>
     </div>
     <form class="card noprint" id="costForm" hidden>
       <h2 id="costFormTitle">Kosten toevoegen</h2>
       <div class="grid2">
-        <div><label for="costDate">Datum</label><input type="date" id="costDate" required></div>
+        <div><label for="costDate" id="costDateLabel">Datum</label><input type="date" id="costDate" required></div>
         <div><label for="costAmount">Bedrag (€)</label><input type="text" inputmode="decimal" id="costAmount" placeholder="0,00" required></div>
         <div><label for="costCat">Soort</label><select id="costCat"></select></div>
         <div><label for="costDesc">Omschrijving</label><input type="text" id="costDesc" maxlength="200" required></div>
+        <div><label for="costRepeat">Herhalen</label><select id="costRepeat"><option value="">Niet, eenmalig</option><option value="maand">Elke maand</option><option value="kwartaal">Elk kwartaal</option><option value="jaar">Elk jaar</option></select></div>
+        <div id="costEndBox" hidden><label for="costEnd">Tot en met (optioneel)</label><input type="date" id="costEnd"></div>
         <div class="wide" id="costDocBox"><label for="costDoc">Bon of factuur uit Documenten (optioneel)</label><select id="costDoc"></select></div>
         <div class="wide" style="display:flex;gap:6px"><button class="btn" id="costSave">Toevoegen</button><button class="btn secondary" type="button" id="costCancel" hidden>Annuleren</button></div>
       </div>
@@ -2139,7 +2142,7 @@
     $('finStatusLegend').innerHTML = kids.length ? statusLegend(year) : '';
     $('finWarn').textContent = missing ? `Voor sommige uren is geen tarief bekend (het bedrag telt als € 0). ${can('settings:write') ? 'Voeg een algemeen tarief toe bij Instellingen of vul een tarief in bij het contract.' : 'Vraag een beheerder een tarief toe te voegen.'}` : '';
 
-    await renderYear(year, months.map((m, i) => (m <= nowM ? [...cells[i].values()].reduce((t, c) => t + cellSum(c), 0) : null)), seq);
+    await renderYear(year, months.map((m, i) => [...cells[i].values()].reduce((t, c) => t + cellSum(c), 0)), nowM, seq);
     if (seq !== finSeq) return;
 
     // Grafiek: kolommen voor het gekozen jaar, of een lijn per jaar om jaren te vergelijken.
@@ -3152,30 +3155,49 @@
 
   // --- Module Financieel plus: kosten en jaaroverzicht (alleen de beheerder; zie backend/src/costs.js) ---
   const COST_CAT = { speelgoed: 'Speelgoed en materiaal', eten: 'Eten en drinken', uitjes: 'Uitjes', inrichting: 'Inrichting en veiligheid', opleiding: 'Opleiding en certificaten', verzekering: 'Verzekeringen', communicatie: 'Telefoon en internet', vervoer: 'Vervoer', overig: 'Overig' };
-  const costs = { year: null, list: [], edit: null };
+  const costs = { year: null, list: [], recurring: [], edit: null };
   const finPlus = () => hasModule('financieel') && can('costs:read');
   async function loadCosts(year) {
-    const r = await guard(() => api('GET', `costs?year=${year}`));
-    if (r) { costs.year = year; costs.list = r.costs; }
+    const [r, rr] = await Promise.all([guard(() => api('GET', `costs?year=${year}`)), guard(() => api('GET', 'costs/recurring'))]);
+    if (r && rr) { costs.year = year; costs.list = r.costs; costs.recurring = rr.recurring; }
     if (hasModule('documenten') && can('documents:read') && !docs.length) { const d = await guard(() => api('GET', 'documents')); if (d) docs = d.documents; }
   }
-  // Jaaroverzicht: opbrengst (uit de tabel opbrengst per kind) min kosten, per maand en per soort kosten.
-  async function renderYear(year, revenue, seq) {
+  // Data waarop terugkerende kosten vallen in een jaar: vanaf de begindatum elke 1, 3 of 12 maanden op dezelfde dag (of de laatste dag van een kortere maand), t/m de einddatum.
+  const REPEAT = { maand: 1, kwartaal: 3, jaar: 12 }, REPEAT_NL = { maand: 'per maand', kwartaal: 'per kwartaal', jaar: 'per jaar' };
+  function occurrences(r, year) {
+    const out = [], [y0, m0, d0] = r.start.split('-').map(Number), step = REPEAT[r.interval];
+    for (let k = 0; ; k += step) {
+      const y = y0 + Math.floor((m0 - 1 + k) / 12), m = ((m0 - 1 + k) % 12) + 1;
+      if (y > year) break;
+      const date = `${y}-${pad(m)}-${pad(Math.min(d0, new Date(y, m, 0).getDate()))}`;
+      if (r.end && date > r.end) break;
+      if (y === year) out.push(date);
+    }
+    return out;
+  }
+  // Jaaroverzicht: opbrengst (uit de tabel opbrengst per kind) min kosten, per maand en per soort kosten. Maanden na deze maand zijn een verwachting.
+  async function renderYear(year, revenue, nowM, seq) {
     const on = finPlus();
     ['yearCard', 'costCard'].forEach((id) => { $(id).hidden = !on; });
     $('costForm').hidden = !on || !can('costs:write');
     if (!on) return;
     if (costs.year !== year) { await loadCosts(year); if (seq !== finSeq) return; }
-    const list = costs.list.filter((c) => c.date.startsWith(`${year}-`));
-    const perMonth = Array.from({ length: 12 }, (_, i) => list.filter((c) => Number(c.date.slice(5, 7)) === i + 1).reduce((t, c) => t + c.amount, 0));
-    const revTot = revenue.reduce((t, v) => t + (v || 0), 0), costTot = perMonth.reduce((t, v) => t + v, 0);
+    const items = [...costs.list.filter((c) => c.date.startsWith(`${year}-`)).map((c) => ({ date: c.date, amount: c.amount, category: c.category })),
+      ...costs.recurring.flatMap((r) => occurrences(r, year).map((date) => ({ date, amount: r.amount, category: r.category })))];
+    const months = yearMonths(year), future = months.map((m) => m > nowM);
+    const perMonth = months.map((m) => items.filter((c) => c.date.startsWith(m)).reduce((t, c) => t + c.amount, 0));
+    const sum = (arr, pick) => arr.reduce((t, v, i) => t + (pick(i) ? v : 0), 0);
+    const revAll = sum(revenue, () => true), costAll = sum(perMonth, () => true), revNow = sum(revenue, (i) => !future[i]), costNow = sum(perMonth, (i) => !future[i]);
+    const anyFuture = future.some(Boolean);
     $('yearTitle').textContent = `Jaaroverzicht ${year}`;
+    const cell = (v, show) => (show ? euro(v) : '–');
     $('yearTable').innerHTML = `<table class="fin-table"><tr><th>Maand</th><th class="num">Opbrengst</th><th class="num">Kosten</th><th class="num">Resultaat</th></tr>
-      ${perMonth.map((k, i) => `<tr><th>${esc(MONTHS_LONG[i])}</th><td class="num">${revenue[i] === null ? '–' : euro(revenue[i])}</td><td class="num">${k > 0.005 ? euro(k) : '–'}</td><td class="num">${revenue[i] === null && !(k > 0.005) ? '–' : euro((revenue[i] || 0) - k)}</td></tr>`).join('')}
-      <tr><th>Totaal ${year}</th><th class="num">${euro(revTot)}</th><th class="num">${euro(costTot)}</th><th class="num">${euro(revTot - costTot)}</th></tr></table>`;
-    const cats = Object.keys(COST_CAT).map((k) => [k, list.filter((c) => c.category === k).reduce((t, c) => t + c.amount, 0)]).filter(([, v]) => v > 0.005);
-    $('yearCats').innerHTML = cats.length ? `<h3 class="subhead">Kosten per soort</h3><table class="fin-table">${cats.map(([k, v]) => `<tr><th>${esc(COST_CAT[k])}</th><td class="num">${euro(v)}</td></tr>`).join('')}</table>` : '';
-    renderCosts(year, list);
+      ${perMonth.map((k, i) => `<tr${future[i] ? ' class="future" title="Verwacht"' : months[i] === nowM ? ' class="cur-row"' : ''}><th>${esc(MONTHS_LONG[i])}</th><td class="num">${cell(revenue[i], revenue[i] > 0.005)}</td><td class="num">${cell(k, k > 0.005)}</td><td class="num">${cell(revenue[i] - k, revenue[i] > 0.005 || k > 0.005)}</td></tr>`).join('')}
+      ${anyFuture && future.some((f) => !f) ? `<tr><th>Tot en met nu</th><th class="num">${euro(revNow)}</th><th class="num">${euro(costNow)}</th><th class="num">${euro(revNow - costNow)}</th></tr>` : ''}
+      <tr><th>${anyFuture ? `Verwacht ${year}` : `Totaal ${year}`}</th><th class="num">${euro(revAll)}</th><th class="num">${euro(costAll)}</th><th class="num">${euro(revAll - costAll)}</th></tr></table>`;
+    const cats = Object.keys(COST_CAT).map((k) => [k, items.filter((c) => c.category === k).reduce((t, c) => t + c.amount, 0)]).filter(([, v]) => v > 0.005);
+    $('yearCats').innerHTML = cats.length ? `<h3 class="subhead">Kosten per soort${anyFuture ? ' (met verwachting)' : ''}</h3><table class="fin-table">${cats.map(([k, v]) => `<tr><th>${esc(COST_CAT[k])}</th><td class="num">${euro(v)}</td></tr>`).join('')}</table>` : '';
+    renderCosts(year, costs.list.filter((c) => c.date.startsWith(`${year}-`)));
   }
   function renderCosts(year, list) {
     const edit = can('costs:write'), docOf = (id) => docs.find((d) => d.id === id);
@@ -3184,39 +3206,71 @@
       const cat = $('costCat').value, doc = $('costDoc').value;
       $('costCat').innerHTML = Object.entries(COST_CAT).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('');
       if (cat) $('costCat').value = cat;
-      $('costDocBox').hidden = !hasModule('documenten');
+      $('costDocBox').hidden = !hasModule('documenten') || !!$('costRepeat').value;
       $('costDoc').innerHTML = `<option value="">(geen)</option>${[...docs].sort((a, b) => (a.category === 'bon' ? 0 : 1) - (b.category === 'bon' ? 0 : 1) || a.title.localeCompare(b.title, 'nl')).map((d) => `<option value="${esc(d.id)}">${esc(d.title)}</option>`).join('')}`;
       $('costDoc').value = docOf(doc) ? doc : '';
       if (!$('costDate').value) $('costDate').value = String(year) === iso(new Date()).slice(0, 4) ? iso(new Date()) : `${year}-01-01`;
     }
+    const act = (kind, id) => (edit ? `<div class="act"><button class="link" type="button" data-${kind}edit="${esc(id)}" title="Wijzigen">✎</button><button class="link" type="button" data-${kind}del="${esc(id)}" title="Verwijderen">✕</button></div>` : '');
+    const rec = costs.recurring.filter((r) => occurrences(r, year).length).sort((a, b) => a.description.localeCompare(b.description, 'nl'));
+    const recHtml = rec.map((r) => { const n = occurrences(r, year).length; return `<div class="entry"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(r.description)} <span class="tag">${euro(r.amount)} ${REPEAT_NL[r.interval]}</span></div>
+      <div class="meta">${esc(COST_CAT[r.category] || r.category)} · vanaf ${nlDate(r.start)}${r.end ? ` t/m ${nlDate(r.end)}` : ''} · in ${year} ${n}× = ${euro(n * r.amount)}</div></div>${act('rcost', r.id)}</div>`; }).join('');
     const sorted = [...list].sort((a, b) => b.date.localeCompare(a.date) || (b.at || '').localeCompare(a.at || ''));
-    $('costList').innerHTML = sorted.length ? sorted.map((c) => { const d = c.documentId && docOf(c.documentId); return `<div class="entry"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(c.description)} <span class="tag">${euro(c.amount)}</span></div>
-      <div class="meta">${nlDate(c.date)} · ${esc(COST_CAT[c.category] || c.category)}${c.documentId ? ` · ${d ? `bon: ${esc(d.title)}` : 'bon verwijderd'}` : ''}</div></div>
-      ${edit ? `<div class="act"><button class="link" type="button" data-costedit="${esc(c.id)}" title="Wijzigen">✎</button><button class="link" type="button" data-costdel="${esc(c.id)}" title="Verwijderen">✕</button></div>` : ''}</div>`; }).join('')
-      : `<div class="empty">Nog geen kosten in ${year}.</div>`;
+    const oneHtml = sorted.map((c) => { const d = c.documentId && docOf(c.documentId); return `<div class="entry"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(c.description)} <span class="tag">${euro(c.amount)}</span></div>
+      <div class="meta">${nlDate(c.date)} · ${esc(COST_CAT[c.category] || c.category)}${c.documentId ? ` · ${d ? `bon: ${esc(d.title)}` : 'bon verwijderd'}` : ''}</div></div>${act('cost', c.id)}</div>`; }).join('');
+    $('costList').innerHTML = !rec.length && !sorted.length ? `<div class="empty">Nog geen kosten in ${year}.</div>`
+      : `${rec.length ? `<h3 class="subhead">Terugkerend</h3>${recHtml}` : ''}${sorted.length ? `${rec.length ? '<h3 class="subhead">Eenmalig</h3>' : ''}${oneHtml}` : ''}`;
   }
+  const syncRepeat = () => {
+    const r = !!$('costRepeat').value;
+    $('costEndBox').hidden = !r; $('costDateLabel').textContent = r ? 'Eerste keer' : 'Datum';
+    $('costDocBox').hidden = !hasModule('documenten') || r;
+  };
+  $('costRepeat').addEventListener('change', syncRepeat);
   function resetCostForm() {
-    costs.edit = null; $('costForm').reset();
+    costs.edit = null; $('costRepeat').disabled = false; $('costRepeat').options[0].disabled = false; $('costForm').reset(); syncRepeat();
     $('costFormTitle').textContent = 'Kosten toevoegen'; $('costSave').textContent = 'Toevoegen'; $('costCancel').hidden = true;
   }
   $('costCancel').onclick = () => { resetCostForm(); $('costErr').textContent = ''; renderFin(); };
   $('costForm').addEventListener('submit', async (ev) => {
     ev.preventDefault(); $('costOk').textContent = ''; $('costErr').textContent = '';
     const body = { date: $('costDate').value, amount: $('costAmount').value.trim(), category: $('costCat').value, description: $('costDesc').value, documentId: $('costDoc').value || null };
+    const repeat = $('costRepeat').value;
     try {
       const keepDate = body.date;
-      if (costs.edit) await api('PUT', `costs/${costs.edit}`, body); else await api('POST', 'costs', body);
+      if (repeat) {   // terugkerend: eerste keer, herhaling en einddatum
+        const rb = { start: body.date, interval: repeat, end: $('costEnd').value || null, amount: body.amount, category: body.category, description: body.description };
+        if (costs.edit) await api('PUT', `costs/recurring/${costs.edit}`, rb); else await api('POST', 'costs/recurring', rb);
+      } else if (costs.edit) await api('PUT', `costs/${costs.edit}`, body); else await api('POST', 'costs', body);
       $('costOk').textContent = costs.edit ? 'Opgeslagen.' : `${body.description} is toegevoegd.`;
       resetCostForm(); $('costDate').value = keepDate;
       costs.year = null; await renderFin();
     } catch (e) { if (!e.noAccess) $('costErr').textContent = e.message; }
   });
   $('costList').addEventListener('click', async (ev) => {
-    const d = ev.target.dataset, c = costs.list.find((x) => x.id === (d.costedit || d.costdel));
+    const d = ev.target.dataset;
+    const r = costs.recurring.find((x) => x.id === (d.rcostedit || d.rcostdel));
+    if (r && d.rcostedit) {
+      costs.edit = r.id;
+      $('costFormTitle').textContent = 'Terugkerende kosten wijzigen'; $('costSave').textContent = 'Opslaan'; $('costCancel').hidden = false;
+      $('costRepeat').value = r.interval; $('costRepeat').disabled = false; $('costRepeat').options[0].disabled = true; syncRepeat();   // terugkerend blijft terugkerend (stoppen = einddatum)
+      $('costDate').value = r.start; $('costEnd').value = r.end || ''; $('costAmount').value = r.amount.toFixed(2).replace('.', ',');
+      $('costCat').value = r.category; $('costDesc').value = r.description;
+      $('costOk').textContent = ''; $('costErr').textContent = '';
+      $('costForm').scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (r && d.rcostdel) {
+      if (!confirm(`"${r.description}" (${euro(r.amount)} ${REPEAT_NL[r.interval]}) verwijderen?\n\nDe kosten tellen dan ook in voorbije jaren niet meer mee. Is de afspraak gestopt, zet dan liever een einddatum.`)) return;
+      if (await guard(() => api('DELETE', `costs/recurring/${r.id}`).then(() => true))) { if (costs.edit === r.id) resetCostForm(); costs.year = null; await renderFin(); }
+      return;
+    }
+    const c = costs.list.find((x) => x.id === (d.costedit || d.costdel));
     if (!c) return;
     if (d.costedit) {
       costs.edit = c.id;
       $('costFormTitle').textContent = 'Kosten wijzigen'; $('costSave').textContent = 'Opslaan'; $('costCancel').hidden = false;
+      $('costRepeat').value = ''; $('costRepeat').disabled = true; syncRepeat();
       $('costDate').value = c.date; $('costAmount').value = String(c.amount.toFixed(2)).replace('.', ','); $('costCat').value = c.category;
       $('costDesc').value = c.description; $('costDoc').value = c.documentId || '';
       $('costOk').textContent = ''; $('costErr').textContent = '';
