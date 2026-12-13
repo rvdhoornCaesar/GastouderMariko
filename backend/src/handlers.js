@@ -149,7 +149,7 @@ async function getSettings({ user, repo, env }) {
   perm.require(user, 'settings:read');
   const opening = (await repo.getOpening()) || v.DEFAULT_OPENING;
   const manage = perm.can(user, 'settings:write');   // wie mag toegang regelen, ziet de gebruikerslijsten en de technische info
-  return { status: 200, jsonBody: { rates: await repo.getRates(), users: manage ? await msMembers(repo, user.instanceId, env) : [], fixedUsers: manage ? fixedUsers(env) : [], userNames: manage ? await namesOf(repo, [...fixedUsers(env), ...(await msMembers(repo, user.instanceId, env))]) : {}, me: user.email, opening, ownChildren: await repo.getOwnChildren(), vacations: await repo.getVacations(), sickDays: await repo.getSickDays(), ...(await careSettings(repo, user)), monthStatus: await monthStatusMap(repo), hoursLogins: manage ? hoursLogins.publicView(await repo.getHoursLogins()) : [], holidays: await holidaySettings(repo), startDate: await repo.getStartDate(), firstEntry: await repo.firstEntryDate(), runtime: manage ? process.version : undefined } };
+  return { status: 200, jsonBody: { rates: await repo.getRates(), users: manage ? await msMembers(repo, user.instanceId, env) : [], fixedUsers: manage ? fixedUsers(env) : [], userNames: manage ? await namesOf(repo, [...fixedUsers(env), ...(await msMembers(repo, user.instanceId, env))]) : {}, me: user.email, opening, ownChildren: await repo.getOwnChildren(), vacations: await repo.getVacations(), sickDays: await repo.getSickDays(), ...(await careSettings(repo, user)), monthStatus: await monthStatusMap(repo), zeroRegs: await zeroRegMap(repo), hoursLogins: manage ? hoursLogins.publicView(await repo.getHoursLogins()) : [], holidays: await holidaySettings(repo), startDate: await repo.getStartDate(), firstEntry: await repo.firstEntryDate(), runtime: manage ? process.version : undefined } };
 }
 
 // Inloggegevens van de gastouder voor het urensysteem van een bureau (voor het later automatisch invullen van de uren). Alleen bij een bureau
@@ -248,6 +248,10 @@ async function portabaseSetup({ user, repo, body, env, now, fetchImpl }) {
     for (const e of entries) if (e.contractId === k.id) (cur.days[e.date] ||= []).push({ start: e.start, end: e.end });
     app.set(key, cur);
   }
+  // 0-registratie (bewust 0 uren): alleen geldig zolang er voor dat kind geen uren zijn. Zonder 0-registratie wordt een lege registratie
+  // niet ingevuld of verzonden, zodat vergeten uren niet als 0 uren bij de ouders terechtkomen.
+  const zeros = new Set((await repo.listZeroRegs()).filter((z) => z.month === month).map((z) => z.childId));
+  for (const a of app.values()) a.zero = zeros.has(a.childObj.id) && !Object.keys(a.days).length;
 
   let session;
   try { session = await portabase.openSession({ baseUrl: agency.hoursUrl, username: login.username, password, ...(fetchImpl ? { fetchImpl } : {}) }); }
@@ -306,6 +310,7 @@ const diffsOf = (appDays, pbDays) => {
   }
   return out;
 };
+const ZERO_NEEDED = 'Geen uren in de app voor deze maand. Was er geen opvang? Zet dan eerst de 0-registratie aan bij Overzicht.';
 const portabaseFail = (e) => { if (e instanceof portabase.PortabaseError) throw new HttpError(502, e.message); throw e; };
 
 async function comparePortabase(args) {
@@ -317,7 +322,7 @@ async function comparePortabase(args) {
       const appDays = a ? a.days : {};
       const row = { contractNumber: r ? r.contractNumber : a.contractNumber || null, appContractNumber: a ? a.contractNumber || null : null, matchedBy: by || null,
         child: a ? a.childObj.name : (r.childName || null), appHours: a ? hoursOf(appDays) : null, portabaseHours: null, status: '', diffs: [],
-        candidates: (ambiguous || []).map((x) => x.contractNumber), editable: !!(r && r.editable) };
+        candidates: (ambiguous || []).map((x) => x.contractNumber), editable: !!(r && r.editable), zero: !!(a && a.zero) };
       if (!a) row.status = 'alleen-portabase';
       else if (ambiguous) row.status = 'twijfel';
       else if (!r) { row.status = 'ontbreekt'; row.diffs = diffsOf(appDays, {}); if (pairs.find((x) => x.a === a).c) { row.contractNumber = pairs.find((x) => x.a === a).c.contractNumber; row.creatable = true; } }
@@ -365,6 +370,7 @@ async function fillPortabase(args) {
       const row = { contractNumber: nr, child: p ? p.a.childObj.name : null, ok: false, message: '', created: false };
       results.push(row);
       if (!p) { row.message = 'Niet gevonden of niet eenduidig gekoppeld (vergelijk opnieuw).'; continue; }
+      if (!Object.keys(p.a.days).length && !p.a.zero && !(p.r && !p.r.editable)) { row.message = ZERO_NEEDED; continue; }
       if (!p.r) {
         // Registratie aanmaken zoals Toevoegen in Portabase, en daarna in de lijst opzoeken.
         if (!create.form) throw new portabase.PortabaseError('unexpected', 'Het formulier om een registratie aan te maken is niet gevonden in Portabase.');
@@ -415,6 +421,7 @@ async function sendPortabase(args) {
       results.push(row);
       if (!p) { row.message = 'Niet gevonden of niet eenduidig gekoppeld (vergelijk opnieuw).'; continue; }
       if (!p.r.editable) { row.message = 'Al verzonden in Portabase.'; continue; }
+      if (!Object.keys(p.a.days).length && !p.a.zero) { row.message = ZERO_NEEDED; continue; }
       const reg = portabase.parseRegistration(await session.get(`/mijn-uren/urenregistraties/${p.r.id}/wijzigen`));
       if (diffsOf(p.a.days, reg.days).length) { row.message = 'Niet verzonden: Portabase is niet gelijk aan de app. Vul eerst in.'; continue; }
       await session.submitRegistration(p.r.id);
@@ -516,6 +523,29 @@ async function putMonthStatus({ user, repo, body, now = new Date() }) {
   await repo.setMonthStatus(s.childId, s.month, s.status, user.email, now.toISOString());
   return { status: 200, jsonBody: { monthStatus: await monthStatusMap(repo) } };
 }
+// 0-registratie: een kind met een lopend contract heeft in een maand bewust 0 uren (geen opvang; de ouders betalen alleen de bureaukosten).
+// Zo telt het kind als actief en kan de lege registratie naar het urensysteem (Portabase). Mag iedereen die uren invult, net als de status.
+// Aanzetten kan alleen als er die maand een contract loopt en er nog geen uren geschreven zijn; uitzetten kan altijd.
+async function putZeroReg({ user, repo, body, now = new Date() }) {
+  perm.require(user, 'entries:write');
+  const z = v.parseZeroReg(body);
+  const child = await repo.getChild(z.childId);
+  if (!child) throw new HttpError(404, 'Kind niet gevonden.');
+  if (z.zero) {
+    const first = `${z.month}-01`, last = `${z.month}-31`;
+    if (!child.contracts.some((k) => !(k.start && k.start > last) && !(k.end && k.end < first))) throw new HttpError(400, 'Dit kind heeft in deze maand geen lopend contract; een 0-registratie is dan niet nodig.');
+    const startDate = await repo.getStartDate();
+    const ids = new Set(child.contracts.map((k) => k.id));
+    if ((await repo.listEntriesOfMonth(z.month)).some((e) => ids.has(e.contractId) && (!startDate || e.date >= startDate))) throw new HttpError(400, 'Voor dit kind zijn in deze maand al uren geschreven. Een 0-registratie kan alleen zonder uren.');
+  }
+  await repo.setZeroReg(z.childId, z.month, z.zero, user.email, now.toISOString());
+  return { status: 200, jsonBody: { zeroRegs: await zeroRegMap(repo) } };
+}
+const zeroRegMap = async (repo) => {
+  const rows = await repo.listZeroRegs(), names = new Map();
+  for (const email of new Set(rows.map((r) => r.by).filter(Boolean))) names.set(email, await displayNameOf(repo, email));
+  return Object.fromEntries(rows.map((r) => [`${r.childId}|${r.month}`, { by: r.by, byName: names.get(r.by) || '', at: r.at }]));
+};
 const monthStatusMap = async (repo) => {
   const rows = await repo.listMonthStatuses(), names = new Map();
   for (const email of new Set(rows.map((r) => r.by).filter(Boolean))) names.set(email, await displayNameOf(repo, email));
@@ -920,4 +950,4 @@ async function deleteAccount({ user, repo, params }) {
   return { status: 204 };
 }
 
-module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin, testHoursLogin, comparePortabase, fillPortabase, sendPortabase, passwordResetInfo, forgotPassword, checkLink, renewLink, resetPassword };
+module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putZeroReg, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin, testHoursLogin, comparePortabase, fillPortabase, sendPortabase, passwordResetInfo, forgotPassword, checkLink, renewLink, resetPassword };

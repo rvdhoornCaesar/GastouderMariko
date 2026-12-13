@@ -978,6 +978,36 @@ test('status van de uren per kind per maand: geen status, ingediend, betaald', a
   assert.deepEqual(await repo.forInstance('andereorg').listMonthStatuses(), []);
 });
 
+test('0-registratie per kind per maand: alleen met een lopend contract en zonder uren, los van de status', async () => {
+  const kid = (await call(h.createChild, { body: { firstName: 'Nulkind', contracts: [K({ start: '2026-02-01', end: '2026-06-30' })] } })).jsonBody;
+  const set = (extra, now) => call(h.putZeroReg, { body: { childId: kid.id, month: '2026-03', zero: true, ...extra }, now });
+  const cur = async () => (await call(h.getSettings)).jsonBody.zeroRegs;
+  assert.equal((await cur())[`${kid.id}|2026-03`], undefined);   // standaard: geen
+  const r = (await set({}, new Date('2026-04-01T09:00:00Z'))).jsonBody.zeroRegs;
+  assert.deepEqual(r[`${kid.id}|2026-03`], { by: 'mariko@voorbeeld.nl', byName: '', at: '2026-04-01T09:00:00.000Z' });
+  // de status staat er los van: zetten of weghalen raakt de 0-registratie niet
+  await call(h.putMonthStatus, { body: { childId: kid.id, month: '2026-03', status: 'ingediend' } });
+  await call(h.putMonthStatus, { body: { childId: kid.id, month: '2026-03', status: 'geen' } });
+  assert.ok((await cur())[`${kid.id}|2026-03`]);
+  // uitzetten haalt de regel weg; nog een keer uitzetten kan ook
+  await set({ zero: false }); await set({ zero: false });
+  assert.equal((await cur())[`${kid.id}|2026-03`], undefined);
+  // geen lopend contract in die maand, of al uren geschreven: niet aan te zetten
+  await assert.rejects(set({ month: '2026-08' }), (e) => e.status === 400 && /geen lopend contract/.test(e.message));
+  await call(h.createEntry, { body: { date: '2026-04-07', contractId: kid.contracts[0].id, start: '08:00', end: '12:00' } });
+  await assert.rejects(set({ month: '2026-04' }), (e) => e.status === 400 && /al uren/.test(e.message));
+  // ongeldige invoer en rechten
+  await assert.rejects(set({ zero: 'ja' }), (e) => e.status === 400);
+  await assert.rejects(set({ month: '2026-3' }), (e) => e.status === 400);
+  await assert.rejects(set({ childId: 'bestaatniet1' }), (e) => e.status === 404);
+  const gebruiker = { email: 'g@voorbeeld.nl', kind: 'local', role: 'gebruiker', instanceId: 'main' };
+  assert.equal((await h.putZeroReg({ user: gebruiker, repo, env, params: {}, body: { childId: kid.id, month: '2026-05', zero: true } })).status, 200);
+  await assert.rejects(h.putZeroReg({ user: { ...gebruiker, role: 'onbekend' }, repo, env, params: {}, body: { childId: kid.id, month: '2026-05', zero: false } }), (e) => e.status === 403);
+  assert.deepEqual(await repo.forInstance('andereorg').listZeroRegs(), []);   // een andere administratie ziet hem niet
+  await set({ month: '2026-05', zero: false });
+  await call(h.deleteChild, { params: { id: kid.id } });
+});
+
 test('voorkeuren per account: het thema, standaard automatisch, en een eigen naam', async () => {
   const u = (email) => ({ email, kind: 'local', role: 'gebruiker', instanceId: 'main', name: 'x', mustChange: false });
   const me = async (email) => (await h.me({ user: u(email), repo })).jsonBody.prefs;
@@ -1230,7 +1260,8 @@ test('invullen in Portabase: maakt de registratie gelijk aan de app, houdt opmer
   const row = (nr, name, rid, edit = true) => `<tr><td>mrt 2027</td><td>${nr}</td><td>O</td><td>${name}</td><td></td><td><a href="https://invul.opvanguren.nl/mijn-uren/urenregistraties/${rid}${edit ? '/wijzigen' : ''}">x</a></td></tr>`;
   const created = [], sent = new Set();
   const contracts = [{ id: 505, start_date: '2026-12-31T23:00:00.000000Z', end_date: '2027-12-30T23:00:00.000000Z', description: '2027.00005 - Eva Maria Eik' },
-    { id: 506, start_date: '2025-12-31T23:00:00.000000Z', end_date: '2026-12-30T23:00:00.000000Z', description: '2026.00006 - Olaf Oud' }];   // afgelopen contract
+    { id: 506, start_date: '2025-12-31T23:00:00.000000Z', end_date: '2026-12-30T23:00:00.000000Z', description: '2026.00006 - Olaf Oud' },   // afgelopen contract
+    { id: 511, start_date: '2026-12-31T23:00:00.000000Z', end_date: '2027-12-30T23:00:00.000000Z', description: '2027.00011 - Zoe Zon' }];
   const toevoegen = `<form method="POST" action="https://invul.opvanguren.nl/mijn-uren/urenregistraties"><input name="_token" type="hidden" value="tok-new"><create-registration-form :contracts="${JSON.stringify(contracts).replace(/"/g, '&quot;')}"></create-registration-form></form>`;
   const listOf = () => `<table><thead><tr><th>Periode</th><th>Contractnummer</th><th>Ouder(s)</th><th>Naam kind</th><th>Uren</th><th>Opties</th></tr></thead><tbody>
     ${row('2027.00001', 'Anna Appel', 101)}${row('2027.00004', 'Dirk Dam', 104, false)}${row('2027.00007', 'Gijs Gans', 107)}${row('2027.00008', 'Gijs Gans', 108)}${created.map((x) => row(x.nr, x.name, x.rid, !sent.has(String(x.rid)))).join('')}</tbody></table>`;
@@ -1313,8 +1344,25 @@ test('invullen in Portabase: maakt de registratie gelijk aan de app, houdt opmer
   // de gewone send weigert verzenden altijd
   const sess = await require('../src/portabase').openSession({ baseUrl: 'https://invul.opvanguren.nl', username: 'x', password: 'y', fetchImpl: fake });
   await assert.rejects(sess.send('/mijn-uren/urenregistraties/101/verzenden', []), /nooit/);
+  // 0-registratie: zonder uren alleen invullen en verzenden als de 0-registratie aanstaat; dan een lege registratie aanmaken en verzenden
+  ignoreSave = false;
+  const z = await mk('Zoe', 'Zon', '2027.00011');
+  const zc = (await h.comparePortabase({ user: fixedUser, repo, env: kenv, body: { agencyId: id, month: '2027-03' }, fetchImpl: fake })).jsonBody.results.find((x) => x.child === 'Zoe Zon');
+  assert.deepEqual([zc.status, zc.creatable, zc.zero, zc.appHours], ['ontbreekt', true, false, 0]);
+  const z1 = (await fill(['2027.00011'])).jsonBody.results[0];
+  assert.equal(z1.ok, false); assert.match(z1.message, /0-registratie/);
+  assert.equal(created.length, 1);   // niets aangemaakt
+  await call(h.putZeroReg, { body: { childId: z.id, month: '2027-03', zero: true } });
+  assert.equal((await h.comparePortabase({ user: fixedUser, repo, env: kenv, body: { agencyId: id, month: '2027-03' }, fetchImpl: fake })).jsonBody.results.find((x) => x.child === 'Zoe Zon').zero, true);
+  const z2 = (await fill(['2027.00011'])).jsonBody.results[0];
+  assert.deepEqual([z2.ok, z2.created], [true, true]);
+  assert.deepEqual(store[201], {});   // alle dagen leeg
+  const z3 = (await send(['2027.00011'])).jsonBody;
+  assert.equal(z3.results[0].ok, true); assert.ok(sent.has('201'));
+  assert.equal(z3.monthStatus[`${z.id}|2027-03`].status, 'ingediend');
+  await repo.setMonthStatus(z.id, '2027-03', 'geen'); await call(h.putZeroReg, { body: { childId: z.id, month: '2027-03', zero: false } });
   await repo.setMonthStatus(e.id, '2027-03', 'geen');
-  for (const ch of [a, d, g, e, o]) await call(h.deleteChild, { params: { id: ch.id } });
+  for (const ch of [a, d, g, e, o, z]) await call(h.deleteChild, { params: { id: ch.id } });
   await h.putHoursLogin({ user: fixedUser, repo, env: kenv, body: { agencyId: id, remove: true } });
   await repo.setAgencyLinks(linksBefore);
 });

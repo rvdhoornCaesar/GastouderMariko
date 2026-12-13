@@ -74,6 +74,7 @@ route('putOpening', ['PUT'], 'settings/opening', handlers.putOpening);
 route('putSickDay', ['PUT'], 'sick-days', handlers.putSickDay);
 route('putHolidays', ['PUT'], 'settings/holidays', handlers.putHolidays);
 route('putMonthStatus', ['PUT'], 'month-status', handlers.putMonthStatus);
+route('putZeroReg', ['PUT'], 'zero-registration', handlers.putZeroReg);
 route('putAgencyLinks', ['PUT'], 'settings/agencies', handlers.putAgencyLinks);
 route('putCareTypes', ['PUT'], 'settings/care-types', handlers.putCareTypes);
 route('putHoursLogin', ['PUT'], 'settings/hours-login', handlers.putHoursLogin);
