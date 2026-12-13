@@ -6,6 +6,8 @@ const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
 const { createRepo } = require('../src/repo');
+const zlib = require('node:zlib');
+const { crc32 } = require('../src/zip');
 const a = require('../src/admin-handlers');
 const h = require('../src/handlers');
 const { resolveContext } = require('../src/organisations');
@@ -174,6 +176,65 @@ test('export: alleen de eigen organisatie, met leden, door een beheerder', async
   // gebruiker en platformbeheer zonder lidmaatschap mogen niet exporteren
   await assert.rejects(run(a.exportData, gebruikerVan('main')), { status: 403 });
   await assert.rejects(run(a.exportData, platform), { status: 403 });
+});
+
+// Zip uitpakken voor de test: naam -> Buffer.
+function unzip(buf) {
+  const out = {}, eocd = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  let p = buf.readUInt32LE(eocd + 16);
+  for (let n = buf.readUInt16LE(eocd + 10); n > 0; n--) {
+    const csize = buf.readUInt32LE(p + 20), nlen = buf.readUInt16LE(p + 28), off = buf.readUInt32LE(p + 42), crc = buf.readUInt32LE(p + 16);
+    const name = buf.toString('utf8', p + 46, p + 46 + nlen);
+    const start = off + 30 + buf.readUInt16LE(off + 26) + buf.readUInt16LE(off + 28);
+    out[name] = zlib.inflateRawSync(buf.subarray(start, start + csize));
+    assert.equal(crc32(out[name]), crc, `crc van ${name}`);
+    p += 46 + nlen + buf.readUInt16LE(p + 30) + buf.readUInt16LE(p + 32);
+  }
+  return out;
+}
+
+test('export als zip: gegevens.json, uren.csv en de bestanden uit Documenten', async () => {
+  const r = base.forInstance('main');
+  await r.saveEntry({ id: '2026-07-01_xxxx', contractId: 'cm', start: '08:00', end: '09:00', note: '=som; "test"' });
+  await r.saveDocument({ id: 'zipdoc0001', title: 'Vluchtplan', category: 'vluchtplan', fileName: 'plan.pdf', contentType: 'application/pdf', size: 9 });
+  await r.putDocumentFile('zipdoc0001', Buffer.from('%PDF-1.4\n'), 'application/pdf');
+  await r.saveDocument({ id: 'zipdoc0002', title: 'Vluchtplan', category: 'vluchtplan', fileName: 'oud.PDF', contentType: 'application/pdf', size: 9 });
+  await r.putDocumentFile('zipdoc0002', Buffer.from('%PDF-oud\n'), 'application/pdf');
+  await r.saveDocument({ id: 'zipdoc0003', title: 'Kwijt', category: 'overig', fileName: 'kwijt.txt', contentType: 'text/plain', size: 1 });   // zonder bestand
+  const res = await run(a.exportData, beheerderVan('main'), { query: { format: 'zip' }, now: new Date('2026-11-15T10:00:00Z') });
+  assert.equal(res.headers['content-type'], 'application/zip');
+  assert.match(res.headers['content-disposition'], /filename="export-main-2026-11-15\.zip"/);
+  const zip = unzip(res.body);
+  assert.deepEqual(Object.keys(zip).sort(), ['documenten/vluchtplan/Vluchtplan (2).pdf', 'documenten/vluchtplan/Vluchtplan.pdf', 'gegevens.json', 'lees-mij.txt', 'uren.csv']);
+  assert.equal(String(zip['documenten/vluchtplan/Vluchtplan.pdf']), '%PDF-1.4\n');
+  assert.equal(String(zip['documenten/vluchtplan/Vluchtplan (2).pdf']), '%PDF-oud\n');
+  const data = JSON.parse(String(zip['gegevens.json']));
+  assert.equal(data.format, 'gastouderuren-export-1');
+  assert.equal(data.settings.documents.length, 3);
+  const csv = String(zip['uren.csv']);
+  assert.ok(csv.startsWith('﻿Datum;Kind;Begin;Eind;Notitie\r\n'));
+  assert.ok(csv.includes('2026-05-06;Hoofd;09:00;10:00;mei'));
+  assert.ok(csv.includes(`2026-07-01;Hoofd;08:00;09:00;"'=som; ""test"""`));   // geen formule in Excel
+  assert.match(String(zip['lees-mij.txt']), /Niet gevonden.*kwijt\.txt/);
+  await assert.rejects(run(a.exportData, beheerderVan('main'), { query: { format: 'pdf' } }), { status: 400 });
+  await assert.rejects(run(a.exportData, gebruikerVan('main'), { query: { format: 'zip' } }), { status: 403 });
+});
+
+test('verwijderen door de eigen beheerder: met de naam als bevestiging, daarna geen toegang en terugzetten kan nog', async () => {
+  await base.saveOrganisation({ id: 'zelfweg', name: 'Gastouder Zelf', status: 'active', createdAt: 'nu' });
+  await base.saveMembership({ orgId: 'zelfweg', email: 'beh@zelfweg.nl', role: 'beheerder' });
+  await base.forInstance('zelfweg').saveChild({ id: 'kz', name: 'Zelf', firstName: 'Zelf', lastName: '', birthDate: '2024-01-01', parents: ['', ''], contracts: [], holidays: [] });
+  await assert.rejects(run(a.deleteOwnOrganisation, gebruikerVan('zelfweg'), { body: { confirm: 'Gastouder Zelf' } }), { status: 403 });
+  await assert.rejects(run(a.deleteOwnOrganisation, beheerderVan('zelfweg'), { body: { confirm: 'iets anders' } }), { status: 400 });
+  await assert.rejects(run(a.deleteOwnOrganisation, beheerderVan('zelfweg'), { body: {} }), { status: 400 });
+  const res = (await run(a.deleteOwnOrganisation, beheerderVan('zelfweg'), { body: { confirm: ' gastouder zelf ' }, now: new Date('2026-12-01T10:00:00Z') })).jsonBody;
+  assert.deepEqual(res, { deleted: 'zelfweg', purgeAfter: '2026-12-31T10:00:00.000Z', retentionDays: 30 });
+  await assert.rejects(resolveContext({ repo: base, email: 'beh@zelfweg.nl', requested: 'zelfweg', platformAdmin: false }), { status: 403 });
+  const list = (await run(a.listOrganisations, platform)).jsonBody.organisations;
+  assert.equal(list.find((o) => o.id === 'zelfweg').deletedBy, 'beheerder');
+  assert.equal((await base.forInstance('zelfweg').getChild('kz')).firstName, 'Zelf');   // gegevens staan er nog tijdens de bewaartermijn
+  await assert.rejects(run(a.deleteOwnOrganisation, beheerderVan('zelfweg'), { body: { confirm: 'Gastouder Zelf' } }), { status: 409 });
+  assert.equal((await run(a.restoreOrganisation, platform, { params: { id: 'zelfweg' } })).jsonBody.deletedBy, null);
 });
 
 test('platformbeheerder zonder lidmaatschap kan geen gegevens van een organisatie lezen of wijzigen', async () => {

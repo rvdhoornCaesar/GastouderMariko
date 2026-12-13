@@ -67,6 +67,8 @@
   button.btn.secondary { background: transparent; color: var(--ink); border: 1px solid var(--line); }
   button.btn.small { padding: 5px 10px; font-size: .85rem; }
   button.link { background: none; border: 0; color: var(--danger); cursor: pointer; font: inherit; padding: 4px; }
+  .btn.danger { background: var(--danger); color: #fff; }
+  .btn.danger:disabled { opacity: .5; cursor: not-allowed; }
   .datebar { display: flex; gap: 8px; align-items: center; margin-bottom: 14px; }
   .datebar input { flex: 1; min-width: 0; text-align: center; padding-left: 36px; }
   .datebar .btn { flex: none; padding-left: 10px; padding-right: 10px; }
@@ -730,9 +732,18 @@
 
     <div class="card" id="exportCard" hidden>
       <h2>Gegevens downloaden</h2>
-      <p class="hint">Alles van deze organisatie (kinderen, contracten, alle uren, instellingen en leden) als één bestand (JSON). Het bevat persoonsgegevens van kinderen en ouders: bewaar het veilig.</p>
-      <button class="btn secondary" id="exportBtn">Downloaden</button>
+      <p class="hint">Alles van deze organisatie: kinderen, contracten, alle uren, instellingen, kosten, bankregels en leden. De zip bevat ook de uren als Excel-bestand (CSV) en de bestanden uit Documenten. Het bevat persoonsgegevens van kinderen en ouders: bewaar het veilig.</p>
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn secondary" id="exportZipBtn">Alles downloaden (zip)</button><button class="btn secondary" id="exportBtn">Alleen gegevens (JSON)</button></div>
       <div class="err" id="exportErr"></div>
+    </div>
+
+    <div class="card" id="orgDeleteCard" hidden>
+      <h2>Organisatie verwijderen</h2>
+      <p class="hint">Stop je met Gastouder Uren, dan kun je de organisatie hier verwijderen. Download eerst alles hierboven. Na het verwijderen kan niemand van de organisatie er nog bij. De gegevens blijven nog <span id="orgDeleteDays">30</span> dagen bewaard (terugzetten kan dan nog via de beheerder van het platform) en worden daarna definitief verwijderd.</p>
+      <label for="orgDeleteName">Typ ter bevestiging de naam van de organisatie: <strong id="orgDeleteWant"></strong></label>
+      <input type="text" id="orgDeleteName" autocomplete="off">
+      <div style="margin-top:8px"><button class="btn danger" id="orgDeleteBtn" disabled>Organisatie verwijderen</button></div>
+      <div class="err" id="orgDeleteErr"></div>
     </div>
 
     <p class="hint" id="runtimeInfo"></p>
@@ -3092,6 +3103,8 @@
     const active = document.querySelector('nav button.active');
     if (active && active.hidden) document.querySelector(noOrg ? 'nav button[data-tab=admin]' : 'nav button[data-tab=uren]').click();
     $('exportCard').hidden = !can('data:export');
+    $('orgDeleteCard').hidden = !can('org:delete') || !(me && me.organisation);
+    if (me && me.organisation) $('orgDeleteWant').textContent = me.organisation.name;
     $('accRole').innerHTML = roleOptions('gebruiker', assignable());
     renderOrg();
     $('accountInfo').textContent = me ? `Ingelogd als ${me.email} (${ROLE_LABELS[me.role] || me.role}).` : '';
@@ -3409,7 +3422,7 @@
     $('orgList').innerHTML = orgs.length ? orgs.map((o) => {
       const deleted = o.status === 'deleted', ready = deleted && o.purgeAfter && new Date() >= new Date(o.purgeAfter);
       return `<div class="entry" style="flex-wrap:wrap"><div style="min-width:0;overflow-wrap:anywhere;flex:1 1 100%"><div class="who">${esc(o.name)}${deleted ? '<span class="tag">verwijderd</span>' : ''}</div>
-        <div class="meta">id <code>${esc(o.id)}</code> · ${o.members} ${o.members === 1 ? 'lid' : 'leden'}, ${o.managers} ${o.managers === 1 ? 'beheerder' : 'beheerders'}${deleted ? ` · definitief verwijderen kan vanaf ${nlDate(o.purgeAfter.slice(0, 10))}` : ''}</div></div>
+        <div class="meta">id <code>${esc(o.id)}</code> · ${o.members} ${o.members === 1 ? 'lid' : 'leden'}, ${o.managers} ${o.managers === 1 ? 'beheerder' : 'beheerders'}${deleted ? ` · ${o.deletedBy === 'beheerder' ? 'verwijderd door de eigen beheerder' : 'verwijderd door platformbeheer'} · definitief verwijderen kan vanaf ${nlDate(o.purgeAfter.slice(0, 10))}` : ''}</div></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
           ${deleted ? `<button class="btn secondary small" data-orgrestore="${esc(o.id)}">Terugzetten</button>
             <button class="btn secondary small" data-orgpurge="${esc(o.id)}" ${ready ? '' : 'disabled title="Pas na de bewaartermijn"'}>Definitief verwijderen</button>`
@@ -3600,6 +3613,31 @@
   };
 
   // --- Export van de eigen organisatie (beheerder) ---
+  $('exportZipBtn').onclick = async () => {
+    $('exportErr').textContent = ''; busy(1);
+    try {
+      const r = await fetch(`${apiBase()}export?format=zip`, { headers: reqHeaders() });
+      if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `Downloaden mislukt (${r.status}).`); }
+      const name = (/filename="([^"]+)"/.exec(r.headers.get('content-disposition') || '') || [])[1] || `export-${iso(new Date())}.zip`;
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e) { $('exportErr').textContent = e.message; } finally { busy(-1); }
+  };
+  // Organisatie verwijderen (beheerder): pas na het intypen van de naam.
+  $('orgDeleteName').addEventListener('input', () => {
+    const want = (me && me.organisation && me.organisation.name) || '';
+    $('orgDeleteBtn').disabled = !want || $('orgDeleteName').value.trim().toLowerCase() !== want.trim().toLowerCase();
+  });
+  $('orgDeleteBtn').onclick = async () => {
+    $('orgDeleteErr').textContent = '';
+    if (!confirm(`"${me.organisation.name}" echt verwijderen?\n\nNiemand van de organisatie kan er daarna nog bij.`)) return;
+    try {
+      const r = await api('POST', 'organisation/delete', { confirm: $('orgDeleteName').value });
+      alert(`De organisatie is verwijderd. De gegevens worden na ${nlDate(r.purgeAfter.slice(0, 10))} definitief verwijderd.`);
+      location.reload();
+    } catch (e) { if (!e.noAccess) $('orgDeleteErr').textContent = e.message; }
+  };
   $('exportBtn').onclick = async () => {
     $('exportErr').textContent = '';
     try {

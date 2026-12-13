@@ -40,6 +40,8 @@ De gegevens van een administratie (kinderen, contracten, uren en instellingen) s
 | GET/PUT | `/api/billing/pricing` | standaardprijzen (alleen platformbeheer): `{ basis, modules: { documenten, financieel } }`, elke prijs `{ model: 'vast' \| 'kind', amount, max }` (max alleen bij per kind, `null` = geen maximum); het antwoord bevat ook de lijst `modules` |
 | GET/PUT | `/api/organisations/{id}/plan` | modules en prijsafspraak van een organisatie (alleen platformbeheer): `{ modules: { <key>: { on, trialUntil } }, pricing: { basis, modules, discountPct, freeUntil, note } }` (maanden als `JJJJ-MM`, `basis`/een module `null` = standaardprijs) |
 | GET | `/api/billing?month=JJJJ-MM` | maandbedragen van alle actieve organisaties (alleen platformbeheer): aantal actieve kinderen (geen namen), regels, korting en totaal. Er wordt niets gefactureerd |
+| GET | `/api/export` (`?format=zip`) | export van de eigen organisatie (beheerder): JSON, of zip met gegevens.json, uren.csv en de documenten |
+| POST | `/api/organisation/delete` | eigen organisatie verwijderen (beheerder) `{confirm: naam}`; 30 dagen terug te zetten door platformbeheer |
 | GET | `/api/documents` | documenten van de organisatie (module Documenten; iedereen): `{ documents, categories, maxBytes, types }`; zonder de module 403 met `code: 'module_off'` |
 | POST | `/api/documents` | document uploaden (beheerder): `{ title, category, childId?, expires?, note?, fileName, file (base64) }`, hoogstens 10 MB |
 | PUT | `/api/documents/{id}` | gegevens wijzigen (beheerder): `{ title, category, childId?, expires?, note? }`; het bestand blijft hetzelfde |
@@ -330,7 +332,14 @@ Naast Microsoft kan een gebruiker inloggen met een account dat alleen in deze ap
   - **Rechten:** de modules die aanstaan, komen in de context van de ingelogde gebruiker (`modules` in `GET me`). Een functie uit een module controleert dat met `perm.requireModule(user, '<key>')` (403 met `code: 'module_off'` als hij uitstaat), bovenop het recht van de rol.
   - **Opslag:** in de gedeelde tabel `organisations`. De standaardprijzen staan onder PartitionKey `platform` (RowKey `pricing`), het plan van een organisatie onder PartitionKey `plans` (RowKey = id van de organisatie). De organisatierij zelf verandert niet. Zonder rij gelden de standaardprijzen en staan er geen modules aan. Bij definitief verwijderen van een organisatie gaat het plan mee weg.
 - **Verwijderen in twee stappen:** *Verwijderen* zet een organisatie op "verwijderd": de leden raken direct hun toegang kwijt, de gegevens blijven 30 dagen staan en *Terugzetten* kan. *Definitief verwijderen* kan pas na die 30 dagen en vraagt de id van de organisatie ter bevestiging; het wist alleen de gegevens van die organisatie (kinderen, uren, instellingen, lidmaatschappen) en de accounts van personen die daarna nergens meer lid zijn. Dat is onomkeerbaar behalve via een eerdere back-up, dus maak er vooraf een (zie hieronder).
-- **Export per organisatie:** een beheerder downloadt bij *Instellingen → Gegevens downloaden* alles van de eigen organisatie als JSON (kinderen, contracten, alle uren, instellingen, leden). Platformbeheer kan dit bewust niet voor andere organisaties.
+- **Export per organisatie:** een beheerder downloadt bij *Instellingen → Gegevens downloaden* alles van de eigen organisatie. Platformbeheer kan dit bewust niet voor andere organisaties.
+  - **Alles downloaden (zip)** (`GET /api/export?format=zip`, `backend/src/zip.js`) bevat:
+    - `gegevens.json`, met alles;
+    - `uren.csv`: één regel per ingevulde tijd, met `;`, zodat Excel hem goed opent; tekst die met `=`, `+`, `-` of `@` begint, krijgt een `'` ervoor, zodat Excel er geen formule van maakt;
+    - `documenten/<soort>/<titel>.<ext>`, de bestanden uit Documenten;
+    - `lees-mij.txt`, met de bestanden die niet gevonden zijn.
+  - **Alleen gegevens (JSON)** (`GET /api/export`) bevat kinderen, contracten, alle uren, instellingen, kosten, bankregels, de gegevens van documenten (niet de bestanden) en de leden.
+- **Verwijderen door de eigen beheerder:** bij *Instellingen → Organisatie verwijderen* typt de beheerder de naam van de organisatie (hoofdletters maken niet uit) en verwijdert hij haar (`POST /api/organisation/delete`, recht `org:delete`). Dat werkt hetzelfde als *Verwijderen* door platformbeheer: de leden verliezen direct hun toegang en de gegevens blijven 30 dagen staan. In Admin staat bij de organisatie *verwijderd door de eigen beheerder* (veld `deletedBy` in de tabel `organisations`). Terugzetten en definitief verwijderen blijven bij platformbeheer.
 - **Voorbereid op later:** de overstap bij verwijderen zonder handmatig definitief verwijderen (nu altijd een bewuste handeling).
 - Controleer na de eerste deploy op test dat inloggen (cookie) via Static Web Apps werkt; zo niet, dan is een token in een header het alternatief.
 

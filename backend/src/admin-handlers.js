@@ -8,6 +8,7 @@ const hoursLogins = require('./hours-logins');
 const { presetName } = require('./names');
 const links = require('./links');
 const billing = require('./billing');
+const { makeZip } = require('./zip');
 
 // Platformbeheer: organisaties aanmaken en beheren. Wie platformbeheerder is ziet hier alleen organisaties (naam, aantallen), nooit de
 // gegevens erin: daarvoor moet je lid zijn. Verwijderen gaat in twee stappen: eerst "verwijderd" (leden raken direct hun toegang kwijt, de
@@ -30,7 +31,7 @@ const view = async (repo, o) => {
   const members = await repo.listMembersOf(o.id);
   const purgeAfter = o.status === 'deleted' && o.deletedAt ? new Date(new Date(o.deletedAt).getTime() + RETENTION_DAYS * DAY).toISOString() : null;
   return { id: o.id, name: o.name, status: o.status, createdAt: o.createdAt, deletedAt: o.deletedAt || null, purgeAfter,
-    members: members.length, managers: members.filter((m) => m.role === 'beheerder').length };
+    members: members.length, managers: members.filter((m) => m.role === 'beheerder').length, deletedBy: o.status === 'deleted' ? (o.deletedBy || 'platform') : null };
 };
 const requirePlatform = (user) => perm.require(user, 'orgs:manage');
 async function organisationOf(repo, rawId) {
@@ -135,7 +136,7 @@ async function deleteOrganisation({ user, repo, params, now = new Date() }) {
   requirePlatform(user);
   const o = await organisationOf(repo, params.id);
   if (o.status === 'deleted') throw new HttpError(409, 'Deze organisatie is al verwijderd.');
-  await repo.saveOrganisation({ ...o, status: 'deleted', deletedAt: now.toISOString() });   // leden verliezen direct hun toegang; de gegevens blijven staan
+  await repo.saveOrganisation({ ...o, status: 'deleted', deletedAt: now.toISOString(), deletedBy: 'platform' });   // leden verliezen direct hun toegang; de gegevens blijven staan
   return { status: 200, jsonBody: await view(repo, await repo.getOrganisation(o.id)) };
 }
 
@@ -143,7 +144,7 @@ async function restoreOrganisation({ user, repo, params }) {
   requirePlatform(user);
   const o = await organisationOf(repo, params.id);
   if (o.status !== 'deleted') throw new HttpError(409, 'Deze organisatie is niet verwijderd.');
-  await repo.saveOrganisation({ ...o, status: 'active', deletedAt: '' });
+  await repo.saveOrganisation({ ...o, status: 'active', deletedAt: '', deletedBy: '' });
   return { status: 200, jsonBody: await view(repo, await repo.getOrganisation(o.id)) };
 }
 
@@ -172,9 +173,49 @@ async function purgeOrganisation({ user, repo, params, body, now = new Date() })
   return { status: 200, jsonBody: { purged: o.id, ...data, members: members.length, accounts } };
 }
 
-// Export van de eigen organisatie voor een beheerder: alles wat er in staat, als JSON. Platformbeheer heeft dit bewust niet.
-async function exportData({ user, repo, now = new Date() }) {
+// Export van de eigen organisatie voor een beheerder: alles wat er in staat. Platformbeheer heeft dit bewust niet.
+// ?format=zip: één zip met gegevens.json (hetzelfde als de JSON-export), uren.csv (leesbaar in Excel) en de bestanden uit Documenten.
+async function exportData({ user, repo, query, now = new Date() }) {
   perm.require(user, 'data:export');
+  if (query && query.format === 'zip') return exportZip({ user, repo, now });
+  if (query && query.format !== undefined && query.format !== 'json') throw new HttpError(400, 'Kies json of zip.');
+  return exportJson({ user, repo, now });
+}
+async function exportZip({ user, repo, now }) {
+  const json = await exportJson({ user, repo, now });
+  const data = json.jsonBody, day = now.toISOString().slice(0, 10);
+  // uren.csv: één regel per ingevulde tijd, met ; (zoals Excel in Nederland verwacht) en een BOM voor de tekens.
+  const kidOf = new Map(data.children.flatMap((c) => (c.contracts || []).map((k) => [k.id, c.name])));
+  const cell = (v) => { const t = String(v ?? ''); return /[;"\r\n]/.test(t) || /^[=+\-@]/.test(t) ? `"${(/^[=+\-@]/.test(t) ? "'" : '') + t.replace(/"/g, '""')}"` : t; };
+  const csv = ['Datum;Kind;Begin;Eind;Notitie', ...[...data.entries].sort((a, b) => a.id.localeCompare(b.id)).map((e) => [e.date, kidOf.get(e.contractId) || '', e.start, e.end, e.note || ''].map(cell).join(';'))].join('\r\n');
+  const files = [{ name: 'gegevens.json', data: JSON.stringify(data, null, 2) }, { name: 'uren.csv', data: '\uFEFF' + csv + '\r\n' }];
+  const used = new Set(), safe = (s) => String(s).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '_').slice(0, 100).trim() || 'document';
+  const missing = [];
+  for (const d of data.settings.documents) {
+    const buf = await repo.getDocumentFile(d.id);
+    if (!buf) { missing.push(d.fileName); continue; }
+    const ext = (/\.[a-z0-9]{1,5}$/i.exec(d.fileName) || [''])[0].toLowerCase();
+    let name = `documenten/${safe(d.category)}/${safe(d.title)}${ext}`;
+    for (let n = 2; used.has(name.toLowerCase()); n++) name = `documenten/${safe(d.category)}/${safe(d.title)} (${n})${ext}`;
+    used.add(name.toLowerCase());
+    files.push({ name, data: buf });
+  }
+  files.push({ name: 'lees-mij.txt', data: [`Export van ${data.organisation.name}, gemaakt op ${day}.`, '', 'gegevens.json  alle gegevens (kinderen, contracten, uren, instellingen, kosten, bank, leden).', 'uren.csv       alle ingevulde uren, te openen in Excel.', 'documenten/    de bestanden uit Documenten, per soort.', ...(missing.length ? ['', `Niet gevonden (alleen de gegevens staan in gegevens.json): ${missing.join(', ')}`] : []), '', 'Dit bestand bevat persoonsgegevens van kinderen en ouders: bewaar het veilig.'].join('\r\n') });
+  return { status: 200, body: makeZip(files, now), headers: { 'content-type': 'application/zip', 'content-disposition': `attachment; filename="export-${user.instanceId}-${day}.zip"`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } };
+}
+
+// Verwijderen door de beheerder van de eigen organisatie: zoals verwijderen door platformbeheer. De leden verliezen direct hun toegang;
+// de gegevens blijven de bewaartermijn staan (terugzetten kan dan nog via platformbeheer) en worden daarna definitief verwijderd.
+async function deleteOwnOrganisation({ user, repo, body, now = new Date() }) {
+  perm.require(user, 'org:delete');
+  const o = await organisationOf(repo, user.instanceId);
+  if (o.status === 'deleted') throw new HttpError(409, 'Deze organisatie is al verwijderd.');
+  if (!body || String(body.confirm || '').trim().toLowerCase() !== String(o.name).trim().toLowerCase()) throw new HttpError(400, 'Typ de naam van de organisatie ter bevestiging.');
+  await repo.saveOrganisation({ ...o, status: 'deleted', deletedAt: now.toISOString(), deletedBy: 'beheerder' });
+  return { status: 200, jsonBody: { deleted: o.id, purgeAfter: new Date(now.getTime() + RETENTION_DAYS * DAY).toISOString(), retentionDays: RETENTION_DAYS } };
+}
+
+async function exportJson({ user, repo, now }) {
   const org = await repo.getOrganisation(user.instanceId);
   const members = (await repo.listMembersOf(user.instanceId)).map((m) => ({ email: m.email, role: m.role, createdAt: m.createdAt }));
   const payload = {
@@ -230,4 +271,4 @@ async function billingOverview({ user, repo, query }) {
   return { status: 200, jsonBody: { month, organisations: rows, total: Math.round(rows.reduce((t, r) => t + r.total, 0) * 100) / 100 } };
 }
 
-module.exports = { getPricing, putPricing, getPlan, putPlan, billingOverview, importPlanning, createAgency, updateAgency, RETENTION_DAYS, listOrganisations, createOrganisation, renameOrganisation, addOrganisationManager, deleteOrganisation, restoreOrganisation, purgeOrganisation, exportData };
+module.exports = { getPricing, putPricing, getPlan, putPlan, billingOverview, importPlanning, createAgency, updateAgency, RETENTION_DAYS, listOrganisations, createOrganisation, renameOrganisation, addOrganisationManager, deleteOrganisation, restoreOrganisation, purgeOrganisation, exportData, deleteOwnOrganisation };
