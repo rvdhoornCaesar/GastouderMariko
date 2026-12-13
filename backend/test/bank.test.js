@@ -114,3 +114,31 @@ test('rekeningen, importeren zonder dubbelen, aan/uit, soort, koppelen en verwij
   txs = (await run(b.listBankTransactions, u)).jsonBody.transactions;
   assert.deepEqual(txs.map((t) => t.accountId), [zak.id]);
 });
+
+test('bijschrijvingen verdelen over kinderen en maanden, of overslaan', async () => {
+  const u = beheerder('bankc');
+  const repo = base.forInstance('bankc');
+  await repo.saveChild({ id: 'kida', name: 'Anna', firstName: 'Anna', lastName: '', birthDate: '2024-01-01', parents: ['', ''], contracts: [], holidays: [] });
+  await repo.saveChild({ id: 'kidb', name: 'Bas', firstName: 'Bas', lastName: '', birthDate: '2024-01-01', parents: ['', ''], contracts: [], holidays: [] });
+  const acc = (await run(b.createBankAccount, u, { body: { name: 'Knab', kind: 'zakelijk', iban: 'NL00KNAB0000000001' } })).jsonBody;
+  await run(b.importBank, u, { body: { accountId: acc.id, content: KNAB } });
+  const txs = (await run(b.listBankTransactions, u)).jsonBody.transactions;
+  const pay = txs.find((t) => t.amount > 0), out = txs.find((t) => t.amount < 0);
+  const put = (body, id = pay.id) => run(b.updateBankTransaction, u, { params: { id }, body });
+  // twee kinderen, één betaling (1234,56), met een deel voor een vorige maand
+  const r = (await put({ allocations: [{ childId: 'kida', month: '2026-02', amount: '600,00' }, { childId: 'kidb', month: '2026-02', amount: 600 }, { childId: 'kida', month: '2026-01', amount: 34.56 }] })).jsonBody;
+  assert.deepEqual(r.allocations.map((x) => [x.childId, x.month, x.amount]), [['kida', '2026-02', 600], ['kidb', '2026-02', 600], ['kida', '2026-01', 34.56]]);
+  // te veel, onbekend kind, dubbel, ongeldige maand, afgeschreven regel
+  await assert.rejects(put({ allocations: [{ childId: 'kida', month: '2026-02', amount: 1234.57 }] }), (e) => e.status === 400 && /meer dan het bedrag/.test(e.message));
+  await assert.rejects(put({ allocations: [{ childId: 'onbekend', month: '2026-02', amount: 1 }] }), { status: 400 });
+  await assert.rejects(put({ allocations: [{ childId: 'kida', month: '2026-02', amount: 1 }, { childId: 'kida', month: '2026-02', amount: 2 }] }), { status: 400 });
+  await assert.rejects(put({ allocations: [{ childId: 'kida', month: '2026-13', amount: 1 }] }), { status: 400 });
+  await assert.rejects(put({ allocations: [{ childId: 'kida', month: '2026-02', amount: 0 }] }), { status: 400 });
+  await assert.rejects(put({ allocations: [] }, out.id), { status: 400 });
+  await assert.rejects(put({ ignore: true }, out.id), { status: 400 });
+  // overslaan (geen betaling voor de opvang) maakt de verdeling leeg; weer verdelen zet overslaan uit
+  assert.deepEqual(((await put({ ignore: true })).jsonBody), { ...(await repo.getBankTx(pay.id)), id: pay.id });
+  assert.deepEqual([(await repo.getBankTx(pay.id)).ignore, (await repo.getBankTx(pay.id)).allocations], [true, []]);
+  assert.equal((await put({ allocations: [{ childId: 'kidb', month: '2026-03', amount: 10 }] })).jsonBody.ignore, false);
+  await assert.rejects(run(b.updateBankTransaction, gebruiker('bankc'), { params: { id: pay.id }, body: { ignore: true } }), { status: 403 });
+});

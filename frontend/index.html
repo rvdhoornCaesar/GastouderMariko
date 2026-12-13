@@ -191,6 +191,9 @@
   .yearcell.future { color: var(--muted); font-style: italic; }
   #yearTable tr.future td, #yearTable tr.future th { color: var(--muted); font-style: italic; }
   .btx tr.off td { color: var(--muted); }
+  td.pay-paid { background: color-mix(in srgb, var(--ok) 22%, var(--card)); }
+  td.pay-part { background: color-mix(in srgb, #e3b21f 26%, var(--card)); }
+  td.pay-open { background: color-mix(in srgb, var(--danger) 12%, var(--card)); }
   .btx td { vertical-align: top; }
   .btx select { font-size: .8rem; padding: 3px 4px; max-width: 220px; }
   tr.cur-row td, tr.cur-row th { background: color-mix(in srgb, var(--accent) 12%, transparent); }
@@ -502,6 +505,14 @@
         <label style="display:flex;gap:6px;align-items:center;margin:0;width:auto;white-space:nowrap"><input type="checkbox" id="btxOnlyOn"> Alleen wat meetelt</label>
       </div>
       <div class="scrollx" id="btxList"></div>
+    </div>
+    <div class="card noprint" id="payCard" hidden>
+      <h2 id="payTitle"></h2>
+      <p class="hint">Koppel de uitbetalingen van het bureau aan kinderen en maanden. De app stelt een koppeling voor: een bedrag dat past bij wat er voor een kind (of samen voor kinderen uit hetzelfde gezin) nog openstaat, en wat je eerder koppelde bij dezelfde tegenrekening of hetzelfde betalingsnummer. Een betaling kun je ook zelf verdelen, bijvoorbeeld bij een deelbetaling. Is een maand voor een kind helemaal betaald, dan krijgt het de status <em>betaald</em>.</p>
+      <div style="display:flex;margin:0 0 6px"><label style="display:flex;gap:6px;align-items:center;margin:0;width:auto;white-space:nowrap"><input type="checkbox" id="payShowAll"> Ook gekoppelde en overgeslagen regels tonen</label></div>
+      <div class="scrollx" id="payList"></div>
+      <h3 class="subhead">Ontvangen per kind</h3>
+      <div class="scrollx" id="payGrid"></div>
     </div>
     <div class="card noprint" id="bankCard" hidden>
       <h2>Bankrekeningen</h2>
@@ -3202,7 +3213,7 @@
   const costs = { year: null, list: [], recurring: [], edit: null, accounts: [], txs: [], bankEdit: null };
   const finPlus = () => hasModule('financieel') && can('costs:read');
   async function loadCosts(year) {
-    const [r, rr, ba, bt] = await Promise.all([guard(() => api('GET', `costs?year=${year}`)), guard(() => api('GET', 'costs/recurring')), guard(() => api('GET', 'bank/accounts')), guard(() => api('GET', `bank/transactions?year=${year}`))]);
+    const [r, rr, ba, bt] = await Promise.all([guard(() => api('GET', `costs?year=${year}`)), guard(() => api('GET', 'costs/recurring')), guard(() => api('GET', 'bank/accounts')), guard(() => api('GET', 'bank/transactions'))]);
     if (r && rr && ba && bt) { costs.year = year; costs.list = r.costs; costs.recurring = rr.recurring; costs.accounts = ba.accounts; costs.txs = bt.transactions; }
     if (hasModule('documenten') && can('documents:read') && !docs.length) { const d = await guard(() => api('GET', 'documents')); if (d) docs = d.documents; }
   }
@@ -3222,7 +3233,7 @@
   // Jaaroverzicht: opbrengst (uit de tabel opbrengst per kind) min kosten, per maand en per soort kosten. Maanden na deze maand zijn een verwachting.
   async function renderYear(year, revenue, nowM, seq) {
     const on = finPlus();
-    ['yearCard', 'costCard', 'btxCard', 'bankCard'].forEach((id) => { $(id).hidden = !on; });
+    ['yearCard', 'costCard', 'btxCard', 'bankCard', 'payCard'].forEach((id) => { $(id).hidden = !on; });
     $('costForm').hidden = !on || !can('costs:write');
     if (!on) return;
     if (costs.year !== year) { await loadCosts(year); if (seq !== finSeq) return; }
@@ -3244,7 +3255,147 @@
     $('yearCats').innerHTML = cats.length ? `<h3 class="subhead">Kosten per soort${anyFuture ? ' (met verwachting)' : ''}</h3><table class="fin-table">${cats.map(([k, v]) => `<tr><th>${esc(COST_CAT[k])}</th><td class="num">${euro(v)}</td></tr>`).join('')}</table>` : '';
     renderCosts(year, costs.list.filter((c) => c.date.startsWith(`${year}-`)));
     renderBank(year);
+    await renderPay(year, seq);
   }
+  // --- Uitbetalingen van het bureau koppelen aan kinderen en maanden ---
+  const pay = { expected: new Map(), edit: null, months: [] };
+  const monthAdd = (m, n) => { const d = new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1 + n, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+  const words = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').split(/[^a-z]+/).filter((w) => w.length >= 3 && !['van', 'der', 'den', 'het', 'een', 'via', 'gastouder', 'gastouderbureau', 'bureau', 'betaling', 'uitbetaling', 'opvang', 'kinderopvang'].includes(w));
+  const kidWords = (c) => new Set([...words(c.lastName), ...(c.parents || []).flatMap(words)]);
+  const sameFamily = (a, b) => { const x = kidWords(a); return [...kidWords(b)].some((w) => x.has(w)); };
+  const payKeys = (t) => [t.counterIban && `iban:${t.counterIban.toUpperCase()}`, t.counterparty && `naam:${words(t.counterparty).join(' ')}`, ...(String(t.description || '').match(/\d{5,}/g) || []).map((n) => `nr:${n}`)].filter(Boolean);
+  const allocatedOf = (except) => { const m = new Map(); costs.txs.forEach((t) => { if (t.id !== except) (t.allocations || []).forEach((x) => m.set(`${x.childId}|${x.month}`, (m.get(`${x.childId}|${x.month}`) || 0) + x.amount)); }); return m; };
+  // Wat er per kind per maand verwacht wordt: het bedrag uit de opbrengsttabel (geschreven, gepland en vast), voor maanden tot en met deze maand.
+  async function loadExpected(year) {
+    const nowM = iso(new Date()).slice(0, 7), months = [...Array.from({ length: 4 }, (_, i) => `${year - 1}-${pad(9 + i)}`), ...yearMonths(year)].filter((m) => m <= nowM);
+    const data = await finData(months);
+    pay.expected = new Map(); pay.months = months;
+    data.months.forEach((m, i) => data.cells[i].forEach((c, kid) => { const v = cellSum(c); if (v > 0.005) pay.expected.set(`${kid}|${m}`, Math.round(v * 100) / 100); }));
+  }
+  // Voorstellen voor een bijschrijving: hoogstens 3, de beste eerst.
+  function suggestions(t) {
+    const learned = new Map();   // kenmerk (tegenrekening, naam, betalingsnummer) -> kinderen uit eerdere koppelingen
+    costs.txs.forEach((x) => { if (x.id !== t.id && (x.allocations || []).length) payKeys(x).forEach((k) => { const s2 = learned.get(k) || new Set(); x.allocations.forEach((a) => s2.add(a.childId)); learned.set(k, s2); }); });
+    const known = new Set(payKeys(t).flatMap((k) => [...(learned.get(k) || [])]));
+    const alloc = allocatedOf(t.id), tm = t.date.slice(0, 7), months = [monthAdd(tm, -1), tm, monthAdd(tm, -2), monthAdd(tm, -3)];
+    const cw = new Set(words(t.counterparty));
+    const kids = state.children.filter((c) => months.some((m) => pay.expected.has(`${c.id}|${m}`)));
+    const open = (c, m) => Math.round(((pay.expected.get(`${c.id}|${m}`) || 0) - (alloc.get(`${c.id}|${m}`) || 0)) * 100) / 100;
+    const nameHit = (c) => [...kidWords(c)].some((w) => cw.has(w));
+    const out = [];
+    const add = (parts, score, why) => out.push({ parts, score, why });
+    months.forEach((m, mi) => {
+      const list = kids.filter((c) => open(c, m) > 0.005);
+      const bonus = (cs) => (cs.every((c) => known.has(c.id)) && known.size ? 30 : 0) + (cs.some(nameHit) ? 15 : 0) + (3 - mi) * 4;
+      list.forEach((c) => { if (Math.abs(open(c, m) - t.amount) < 0.011) add([{ childId: c.id, month: m, amount: t.amount }], 50 + bonus([c]), 'bedrag klopt'); });
+      // kinderen samen (zelfde maand): 2 t/m 4
+      const n = Math.min(list.length, 10);
+      for (let mask = 1; mask < 1 << n; mask++) {
+        const cs = list.filter((_, i) => mask & (1 << i));
+        if (cs.length < 2 || cs.length > 4) continue;
+        const sum = cs.reduce((s2, c) => s2 + open(c, m), 0);
+        if (Math.abs(sum - t.amount) < 0.011) add(cs.map((c) => ({ childId: c.id, month: m, amount: open(c, m) })), 40 + bonus(cs) + (cs.every((c) => sameFamily(c, cs[0])) ? 15 : 0), 'bedrag klopt samen');
+      }
+    });
+    // Geleerde kinderen zonder passend bedrag: verdelen over hun oudste openstaande maanden (deelbetaling).
+    if (known.size && !out.length) {
+      let rest = t.amount; const parts = [];
+      [...months].sort().forEach((m) => state.children.filter((c) => known.has(c.id)).forEach((c) => { const o = open(c, m); if (rest > 0.005 && o > 0.005) { const a = Math.round(Math.min(o, rest) * 100) / 100; parts.push({ childId: c.id, month: m, amount: a }); rest -= a; } }));
+      if (parts.length) add(parts, 20, rest > 0.005 ? 'eerder gekoppeld, deel blijft over' : 'eerder gekoppeld, deelbetaling');
+    }
+    const seen = new Set();
+    return out.sort((a, b) => b.score - a.score).filter((x) => { const k = x.parts.map((p) => `${p.childId}|${p.month}`).sort().join(); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 3)
+      .map((x) => ({ ...x, why: `${x.why}${x.parts.every((p) => known.has(p.childId)) && known.size && !x.why.includes('eerder') ? ', eerder gekoppeld' : ''}` }));
+  }
+  const kidName = (id) => { const c = state.children.find((x) => x.id === id); return c ? firstName(c) : 'kind verwijderd'; };
+  const partsText = (parts) => parts.map((p) => `${esc(kidName(p.childId))} ${esc(monthName(p.month, true))}${p.month.slice(0, 4) !== String(fin.year) ? ` ${p.month.slice(0, 4)}` : ''} ${euro(p.amount)}`).join(' · ');
+  async function renderPay(year, seq) {
+    await loadExpected(year);
+    if (seq !== undefined && seq !== finSeq) return;
+    const edit = can('costs:write'), all = $('payShowAll').checked;
+    $('payTitle').textContent = `Betalingen van het bureau ${year}`;
+    const credits = costs.txs.filter((t) => t.amount > 0 && t.date.startsWith(`${year}-`)).sort((a, b) => b.date.localeCompare(a.date));
+    const shown = credits.filter((t) => all || (!t.ignore && Math.abs((t.allocations || []).reduce((s2, x) => s2 + x.amount, 0) - t.amount) > 0.005) || pay.edit === t.id);
+    pay.sugg = new Map();
+    $('payList').innerHTML = !credits.length ? `<div class="empty">Nog geen bijgeschreven bankregels in ${year}. Importeer een afschrift hierboven.</div>` : !shown.length ? '<div class="empty">Alles is gekoppeld.</div>'
+      : `<table class="fin-table btx"><tr><th>Datum</th><th>Van</th><th class="num">Bedrag</th><th>Kinderen en maanden</th></tr>${shown.map((t) => {
+        const al = t.allocations || [], done = al.reduce((s2, x) => s2 + x.amount, 0), rest = Math.round((t.amount - done) * 100) / 100;
+        let cell;
+        if (pay.edit === t.id) cell = payEditor(t);
+        else if (t.ignore) cell = `<small style="color:var(--muted)">overgeslagen (geen betaling voor de opvang)</small>${edit ? ` <button class="link" type="button" data-payunignore="${esc(t.id)}">terugzetten</button>` : ''}`;
+        else {
+          const sg = al.length ? [] : suggestions(t);
+          pay.sugg.set(t.id, sg);
+          cell = `${al.length ? `<div>${partsText(al)}${rest > 0.005 ? ` <span class="tag">nog ${euro(rest)} niet verdeeld</span>` : ''}</div>` : ''}
+            ${sg.map((x, i) => `<div style="margin:2px 0">${edit ? `<button class="btn secondary small" type="button" data-paysugg="${esc(t.id)}" data-i="${i}">Koppelen</button> ` : ''}${partsText(x.parts)} <small style="color:var(--muted)">(${esc(x.why)})</small></div>`).join('')}
+            ${!al.length && !sg.length ? '<small style="color:var(--muted)">geen voorstel</small> ' : ''}
+            ${edit ? `<button class="link" type="button" data-payedit="${esc(t.id)}">${al.length ? 'wijzigen' : 'zelf verdelen'}</button>${al.length ? '' : ` <button class="link" type="button" data-payignore="${esc(t.id)}">geen opvang</button>`}` : ''}`;
+        }
+        return `<tr${t.ignore ? ' class="off"' : ''}><td style="white-space:nowrap">${nlDate(t.date)}</td><td style="min-width:160px;overflow-wrap:anywhere"><strong>${esc(t.counterparty || '–')}</strong>${t.description ? `<small style="display:block;color:var(--muted)">${esc(t.description)}</small>` : ''}</td><td class="num" style="white-space:nowrap">${euro(t.amount)}</td><td style="min-width:260px">${cell}</td></tr>`;
+      }).join('')}</table>`;
+    // Ontvangen per kind per maand (verwacht tegenover ontvangen)
+    const alloc = allocatedOf(null), ms = yearMonths(year).filter((m) => pay.months.includes(m));
+    const kids = state.children.filter((c) => ms.some((m) => pay.expected.has(`${c.id}|${m}`) || alloc.has(`${c.id}|${m}`))).sort((a, b) => firstName(a).localeCompare(firstName(b), 'nl'));
+    $('payGrid').innerHTML = !kids.length ? '<div class="empty">Nog geen opbrengst in dit jaar.</div>' : `<table class="fin-table"><tr><th>Maand</th>${kids.map((c) => `<th class="num">${esc(firstName(c))}</th>`).join('')}</tr>${ms.map((m) => `<tr><th>${esc(monthName(m, true))}</th>${kids.map((c) => {
+      const e = pay.expected.get(`${c.id}|${m}`) || 0, g = alloc.get(`${c.id}|${m}`) || 0;
+      if (e < 0.005 && g < 0.005) return '<td class="num">–</td>';
+      const full = g >= e - 0.01, cls = full ? 'paid' : g > 0.005 ? 'part' : 'open';
+      return `<td class="num pay-${cls}" title="Verwacht ${euro(e)}, ontvangen ${euro(g)}">${euro(g)}<small style="display:block;color:var(--muted)">van ${euro(e)}</small></td>`;
+    }).join('')}</tr>`).join('')}</table>`;
+  }
+  function payEditor(t) {
+    const rows = pay.rows, sum = rows.reduce((s2, r) => s2 + (Number(String(r.amount).replace(',', '.')) || 0), 0);
+    const kidOpts = (id) => [...state.children].sort((a, b) => a.name.localeCompare(b.name, 'nl')).map((c) => `<option value="${esc(c.id)}"${c.id === id ? ' selected' : ''}>${esc(c.name)}</option>`).join('');
+    return `<div class="payedit">${rows.map((r, i) => `<div style="display:flex;gap:4px;margin-bottom:4px;flex-wrap:wrap"><select data-payrow="${i}" data-f="childId" aria-label="Kind">${kidOpts(r.childId)}</select><input type="month" data-payrow="${i}" data-f="month" value="${esc(r.month)}" aria-label="Maand" style="width:150px"><input type="text" inputmode="decimal" data-payrow="${i}" data-f="amount" value="${esc(String(r.amount).replace('.', ','))}" aria-label="Bedrag" style="width:90px"><button class="link" type="button" data-payrowdel="${i}" title="Weghalen">✕</button></div>`).join('')}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><button class="btn secondary small" type="button" data-payrowadd="1">+ kind of maand</button><small>Verdeeld: <span id="payEditSum">${euro(sum)}</span> van ${euro(t.amount)}</small></div>
+      <div style="display:flex;gap:6px;margin-top:6px"><button class="btn small" type="button" data-paysave="${esc(t.id)}">Opslaan</button><button class="btn secondary small" type="button" data-paycancel="1">Annuleren</button></div><div class="err" id="payErr"></div></div>`;
+  }
+  // Na koppelen: elk kind dat in een maand helemaal betaald is, krijgt de status 'betaald'.
+  async function markPaid(parts) {
+    const alloc = allocatedOf(null);
+    for (const p of parts) {
+      const k = `${p.childId}|${p.month}`, e = pay.expected.get(k) || 0;
+      if (e > 0.005 && (alloc.get(k) || 0) >= e - 0.01 && statusOf(p.childId, p.month).status !== 'betaald') {
+        const r = await guard(() => api('PUT', 'month-status', { childId: p.childId, month: p.month, status: 'betaald' }));
+        if (r) state.settings.monthStatus = r.monthStatus;
+      }
+    }
+  }
+  async function saveAllocation(t, parts) {
+    const r = await api('PUT', `bank/transactions/${t.id}`, { allocations: parts });
+    costs.txs = costs.txs.map((x) => (x.id === t.id ? r : x));
+    await markPaid(r.allocations);
+    pay.edit = null; render();
+  }
+  $('payShowAll').addEventListener('change', () => renderPay(fin.year));
+  const paySum = () => pay.rows.reduce((s2, r) => s2 + (Number(String(r.amount).replace(',', '.')) || 0), 0);
+  const onPayRow = (ev) => {
+    const d = ev.target.dataset;
+    if (d.payrow === undefined) return;
+    pay.rows[Number(d.payrow)][d.f] = ev.target.value;
+    if ($('payEditSum')) $('payEditSum').textContent = euro(paySum());
+  };
+  $('payList').addEventListener('input', onPayRow);
+  $('payList').addEventListener('change', onPayRow);
+  $('payList').addEventListener('click', async (ev) => {
+    const d = ev.target.dataset, t = costs.txs.find((x) => x.id === (d.paysugg || d.payedit || d.payignore || d.payunignore || d.paysave || pay.edit));
+    try {
+      if (d.paysugg) await guard(() => saveAllocation(t, pay.sugg.get(t.id)[Number(d.i)].parts));
+      else if (d.payedit) {
+        const sg = (pay.sugg.get(t.id) || [])[0];
+        pay.rows = (t.allocations && t.allocations.length ? t.allocations : sg ? sg.parts : [{ childId: (state.children[0] || {}).id, month: monthAdd(t.date.slice(0, 7), -1), amount: t.amount }]).map((x) => ({ ...x }));
+        pay.edit = t.id; renderPay(fin.year);
+      } else if (d.payrowadd) { const rest = t.amount - pay.rows.reduce((s2, r) => s2 + (Number(String(r.amount).replace(',', '.')) || 0), 0); pay.rows.push({ childId: (state.children[0] || {}).id, month: monthAdd(t.date.slice(0, 7), -1), amount: Math.max(0, Math.round(rest * 100) / 100) }); renderPay(fin.year); }
+      else if (d.payrowdel !== undefined) { pay.rows.splice(Number(d.payrowdel), 1); renderPay(fin.year); }
+      else if (d.paycancel) { pay.edit = null; renderPay(fin.year); }
+      else if (d.paysave) await saveAllocation(t, pay.rows.filter((r) => r.childId && r.month).map((r) => ({ childId: r.childId, month: r.month, amount: String(r.amount) })));
+      else if (d.payignore || d.payunignore) {
+        const r = await guard(() => api('PUT', `bank/transactions/${t.id}`, { ignore: !!d.payignore }));
+        if (r) { costs.txs = costs.txs.map((x) => (x.id === t.id ? r : x)); renderPay(fin.year); }
+      }
+    } catch (e) { if ($('payErr')) $('payErr').textContent = e.message; else alert(e.message); }
+  });
+
   // Bankregels die als kosten tellen: afgeschreven, aan, en niet gekoppeld aan een (nog bestaande) handmatige kostenpost.
   const bankCosts = (year) => costs.txs.filter((t) => t.date.startsWith(`${year}-`) && t.amount < 0 && t.include && !(t.costId && costs.list.some((c) => c.id === t.costId)));
   const BANK_KIND = { zakelijk: 'zakelijk', gemengd: 'gemengd (ook privé)' };

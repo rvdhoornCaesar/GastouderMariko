@@ -123,6 +123,33 @@ async function updateBankTransaction({ user, repo, params, body }) {
       next.costId = b.costId;
     }
   }
+  // Bijgeschreven regels: verdelen over kinderen en maanden (uitbetaling van het bureau, ook deelbetalingen en één betaling voor meer kinderen),
+  // of aanmerken als 'geen betaling voor de opvang'.
+  if (b.allocations !== undefined) {
+    if (t.amount <= 0) throw bad('Alleen een bijgeschreven regel kan bij kinderen en maanden horen.');
+    if (!Array.isArray(b.allocations) || b.allocations.length > 30) throw bad('Ongeldige verdeling.');
+    const kids = new Set((await repo.listChildren()).map((c) => c.id)), seen = new Set();
+    const list = b.allocations.map((x) => {
+      const amount = typeof x?.amount === 'string' ? Number(x.amount.replace(',', '.')) : x?.amount;
+      if (!x || typeof x.childId !== 'string' || !kids.has(x.childId)) throw bad('Kies een kind uit de lijst.');
+      if (typeof x.month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(x.month)) throw bad('Kies een maand.');
+      if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) throw bad('Geef per kind en maand een bedrag op van meer dan € 0.');
+      const key = `${x.childId}|${x.month}`;
+      if (seen.has(key)) throw bad('Elk kind en elke maand mag maar één keer in de verdeling staan.');
+      seen.add(key);
+      return { childId: x.childId, month: x.month, amount: Math.round(amount * 100) / 100 };
+    });
+    const sum = list.reduce((s2, x) => s2 + x.amount, 0);
+    if (sum > t.amount + 0.005) throw bad(`De verdeling (€ ${sum.toFixed(2).replace('.', ',')}) is meer dan het bedrag van de regel (€ ${t.amount.toFixed(2).replace('.', ',')}).`);
+    next.allocations = list;
+    if (list.length) next.ignore = false;
+  }
+  if (b.ignore !== undefined) {
+    if (typeof b.ignore !== 'boolean') throw bad('Ongeldige keuze.');
+    if (t.amount <= 0) throw bad('Alleen een bijgeschreven regel kan je overslaan.');
+    next.ignore = b.ignore;
+    if (b.ignore) next.allocations = [];
+  }
   await repo.saveBankTxs([next]);
   return { status: 200, jsonBody: next };
 }
