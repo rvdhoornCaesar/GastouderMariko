@@ -3,12 +3,13 @@ const { HttpError } = require('./errors');
 // Rollen en rechten. Dit is het enige punt waar bepaald wordt wat iemand mag; handlers vragen om een recht, niet om een rol.
 // Een rol hoort bij een lidmaatschap van een organisatie (iemand kan in de ene organisatie beheerder zijn en in de andere gebruiker):
 //   gebruiker: uren invullen en het overzicht zien (daarvoor moet je kinderen/contracten en tarieven kunnen lezen), niets wijzigen.
+//              Documenten (module) bekijken en downloaden; uploaden, wijzigen en verwijderen is voor de beheerder.
 //   beheerder: alles wat er in de app is (kinderen, contracten, instellingen, toegestane gebruikers) en het beheren van lokale accounts
 //              van de eigen organisatie (alleen met een rol tot en met beheerder, zie canManageRole).
 // Platformbeheer (user.platformAdmin) staat los van een organisatie: het geeft het admin-tabblad, maar geen toegang tot de gegevens
 // van een organisatie. Daarvoor moet je lid zijn van die organisatie.
-const GEBRUIKER = ['entries:read', 'entries:write', 'children:read', 'settings:read'];
-const BEHEERDER = [...GEBRUIKER, 'children:write', 'settings:write', 'accounts:manage', 'data:export'];
+const GEBRUIKER = ['entries:read', 'entries:write', 'children:read', 'settings:read', 'documents:read'];
+const BEHEERDER = [...GEBRUIKER, 'children:write', 'settings:write', 'accounts:manage', 'data:export', 'documents:write'];
 const PERMISSIONS = { gebruiker: GEBRUIKER, beheerder: BEHEERDER };
 const PLATFORM = ['admin:view', 'orgs:manage', 'import:run'];
 const ROLES = Object.keys(PERMISSIONS);

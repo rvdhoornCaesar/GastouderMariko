@@ -1,4 +1,5 @@
 const { TableClient } = require('@azure/data-tables');
+const { BlobServiceClient } = require('@azure/storage-blob');
 
 // Azure Table Storage. De gegevens van een administratie (kinderen, uren en instellingen) staan onder de PartitionKey van die
 // administratie; de eerste administratie heet 'main'. Een repo is aan precies één administratie gebonden: createRepo(verbinding, id)
@@ -22,6 +23,17 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
     }
     return tables[name];
   };
+  // Bestanden van de module Documenten: één container 'documenten' in hetzelfde opslagaccount, blobnaam '<administratie>/<id>'. De
+  // gegevens over een document (titel, soort, kind, vervaldatum) staan in de instellingentabel (RowKey doc:<id>), zodat de back-up van de
+  // tabellen en het herstel per administratie ze meenemen. De bestanden zelf vallen onder het zacht verwijderen van Blob Storage (infra).
+  const container = () => {
+    if (!tables.__documenten) {
+      const c = BlobServiceClient.fromConnectionString(connectionString).getContainerClient('documenten');
+      tables.__documenten = c.createIfNotExists().then(() => c);
+    }
+    return tables.__documenten;
+  };
+  const blobName = (id) => { if (!/^[a-z0-9]{6,20}$/.test(id)) throw new Error('Ongeldig document.'); return `${scope.id}/${id}`; };
   const collect = async (iter) => {
     const out = [];
     for await (const row of iter) out.push(row);
@@ -356,7 +368,39 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
         for (const r of rows) await t.deleteEntity(r.partitionKey, r.rowKey);
         counts[name] = rows.length;
       }
+      // Bestanden van de module Documenten (alleen onder het eigen voorvoegsel '<administratie>/').
+      const c = await container();
+      let files = 0;
+      for await (const b of c.listBlobsFlat({ prefix: `${scope.id}/` })) { if (b.name.startsWith(`${scope.id}/`)) { await c.deleteBlob(b.name); files++; } }
+      counts.documents = files;
       return counts;
+    },
+    // Documenten (module): gegevens in de instellingentabel, het bestand in Blob Storage.
+    async listDocuments() {
+      const t = await table('settings');
+      const rows = own(await collect(t.listEntities({ queryOptions: { filter: `PartitionKey eq '${scope.id}' and RowKey ge 'doc:' and RowKey lt 'doc;'` } })));
+      return rows.map((r) => ({ id: r.rowKey.slice(4), ...JSON.parse(r.value) }));
+    },
+    async getDocument(id) {
+      const t = await table('settings');
+      try { return { id, ...JSON.parse((await t.getEntity(scope.id, `doc:${blobName(id).split('/')[1]}`)).value) }; } catch (e) { if (e.statusCode === 404) return null; throw e; }
+    },
+    async saveDocument(doc) {
+      const { id, ...rest } = doc;
+      blobName(id);
+      await (await table('settings')).upsertEntity({ partitionKey: scope.id, rowKey: `doc:${id}`, value: JSON.stringify(rest) }, 'Replace');
+    },
+    async deleteDocument(id) {
+      try { await (await table('settings')).deleteEntity(scope.id, `doc:${blobName(id).split('/')[1]}`); } catch (e) { if (e.statusCode !== 404) throw e; }
+    },
+    async putDocumentFile(id, buffer, contentType) {
+      await (await container()).getBlockBlobClient(blobName(id)).uploadData(buffer, { blobHTTPHeaders: { blobContentType: contentType } });
+    },
+    async getDocumentFile(id) {
+      try { return await (await container()).getBlockBlobClient(blobName(id)).downloadToBuffer(); } catch (e) { if (e.statusCode === 404) return null; throw e; }
+    },
+    async deleteDocumentFile(id) {
+      await (await container()).getBlockBlobClient(blobName(id)).deleteIfExists();
     },
     async deleteEntriesOfContracts(contractIds) {
       const t = await table('entries');

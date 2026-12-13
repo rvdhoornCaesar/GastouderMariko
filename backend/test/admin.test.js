@@ -10,9 +10,9 @@ const a = require('../src/admin-handlers');
 const h = require('../src/handlers');
 const { resolveContext } = require('../src/organisations');
 
-const PORT = 10120;
-const CONN = `DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:${PORT}/devstoreaccount1;`;
-let azurite, dir, base;
+const PORT = 10120, BLOB_PORT = 10121;
+const CONN = `DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:${PORT}/devstoreaccount1;BlobEndpoint=http://127.0.0.1:${BLOB_PORT}/devstoreaccount1;`;
+let azurite, azuriteBlob, dir, base;
 const DAY = 86400000;
 const platform = { email: 'platform@voorbeeld.nl', kind: 'microsoft', platformAdmin: true, role: null, instanceId: null };   // alleen platformbeheer
 const beheerderVan = (org) => ({ email: `beh@${org}.nl`, kind: 'local', role: 'beheerder', instanceId: org });
@@ -29,10 +29,11 @@ const waitForPort = (port) => new Promise((resolve, reject) => {
 test.before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'azurite-adm-'));
   azurite = spawn(process.execPath, [require.resolve('azurite/dist/src/table/main.js'), '--silent', '--location', dir, '--tablePort', String(PORT), '--skipApiVersionCheck'], { stdio: 'inherit' });
-  await waitForPort(PORT);
+  azuriteBlob = spawn(process.execPath, [require.resolve('azurite/dist/src/blob/main.js'), '--silent', '--location', dir, '--blobPort', String(BLOB_PORT), '--skipApiVersionCheck'], { stdio: 'inherit' });
+  await waitForPort(PORT); await waitForPort(BLOB_PORT);
   base = createRepo(CONN);
 });
-test.after(() => { azurite.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
+test.after(() => { azurite.kill(); azuriteBlob.kill('SIGKILL'); /* sluit anders niet af zolang de SDK nog verbindingen openhoudt */ fs.rmSync(dir, { recursive: true, force: true }); });
 
 test('organisaties beheren mag alleen platformbeheer; een beheerder of gebruiker niet', async () => {
   for (const fn of [a.listOrganisations, a.createOrganisation, a.renameOrganisation, a.addOrganisationManager, a.deleteOrganisation, a.restoreOrganisation, a.purgeOrganisation]) {
@@ -119,6 +120,8 @@ test('definitief verwijderen: pas na de bewaartermijn, met bevestiging, en allee
   await base.forInstance(org1).setRates([{ id: 'r', from: '2026-01-01', to: null, rate: 9 }]);
   await base.forInstance(org2).saveChild(kid('Van twee'));
   await base.forInstance(org2).saveEntry({ id: '2026-03-04_aaaa', contractId: 'c1', start: '08:00', end: '12:00', note: '' });
+  await base.forInstance(org1).putDocumentFile('doc0000001', Buffer.from('een'), 'text/plain');   // bestanden (module Documenten)
+  await base.forInstance(org2).putDocumentFile('doc0000001', Buffer.from('twee'), 'text/plain');
   await base.saveAccount({ email: 'alleenaardbei@voorbeeld.nl', role: 'gebruiker', instanceId: org1, passwordHash: 'x', createdAt: 'nu' });
   await base.saveMembership({ orgId: org1, email: 'alleenaardbei@voorbeeld.nl', role: 'gebruiker' });
 
@@ -136,6 +139,9 @@ test('definitief verwijderen: pas na de bewaartermijn, met bevestiging, en allee
   assert.equal(res.children, 1);
   assert.equal(res.entries, 1);
   assert.equal(res.settings, 1);
+  assert.equal(res.documents, 1);
+  assert.equal(await base.forInstance(org1).getDocumentFile('doc0000001'), null);
+  assert.equal(String(await base.forInstance(org2).getDocumentFile('doc0000001')), 'twee');   // bestand van de andere organisatie blijft
   assert.equal(await base.getOrganisation(org1), null);
   assert.deepEqual(await base.listMembersOf(org1), []);
   assert.deepEqual(await base.forInstance(org1).listChildren(), []);

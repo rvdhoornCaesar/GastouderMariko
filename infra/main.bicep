@@ -48,6 +48,22 @@ resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   }
 }
 
+// Bestanden van de module Documenten (container 'documenten', niet openbaar). Zacht verwijderen: een verwijderd bestand of een verwijderde
+// container is 30 dagen terug te halen (Azure Portal → opslagaccount → Containers → 'Verwijderde blobs weergeven').
+resource blobs 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01' = {
+  parent: storage
+  name: 'default'
+  properties: {
+    deleteRetentionPolicy: { enabled: true, days: 30 }
+    containerDeleteRetentionPolicy: { enabled: true, days: 30 }
+  }
+}
+resource documentContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {
+  parent: blobs
+  name: 'documenten'
+  properties: { publicAccess: 'None' }
+}
+
 var storageConnection = 'DefaultEndpointsProtocol=https;AccountName=${storage.name};AccountKey=${storage.listKeys().keys[0].value};EndpointSuffix=${environment().suffixes.storage}'
 
 // Monitoring: Application Insights (workspace-based). Dagelijks plafond op de opslag houdt de kosten rond nul.
