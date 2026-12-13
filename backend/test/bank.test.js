@@ -1,0 +1,116 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const net = require('node:net');
+const { createRepo } = require('../src/repo');
+const b = require('../src/bank');
+const c = require('../src/costs');
+const { parseStatement, parseAmount, parseDate } = require('../src/bankparse');
+
+// Module Financieel plus: bankrekeningen en afschriften importeren. Het inlezen is los te testen; de rest tegen een echte Azurite (Table).
+const PORT = 10127;
+const CONN = `DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:${PORT}/devstoreaccount1;`;
+let azurite, dir, base;
+const waitForPort = (port) => new Promise((resolve, reject) => {
+  const deadline = Date.now() + 20000;
+  (function try_() {
+    const s = net.connect(port, '127.0.0.1').once('connect', () => { s.destroy(); resolve(); })
+      .once('error', () => { s.destroy(); Date.now() > deadline ? reject(new Error('Azurite start niet')) : setTimeout(try_, 200); });
+  })();
+});
+test.before(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'azurite-bank-'));
+  azurite = spawn(process.execPath, [require.resolve('azurite/dist/src/table/main.js'), '--silent', '--location', dir, '--tablePort', String(PORT), '--skipApiVersionCheck'], { stdio: 'inherit' });
+  await waitForPort(PORT);
+  base = createRepo(CONN);
+});
+test.after(() => { azurite.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+const beheerder = (org, modules = ['financieel']) => ({ email: `beh@${org}.nl`, kind: 'local', role: 'beheerder', instanceId: org, modules });
+const gebruiker = (org, modules = ['financieel']) => ({ email: `geb@${org}.nl`, kind: 'local', role: 'gebruiker', instanceId: org, modules });
+const run = (fn, user, extra = {}) => fn({ user, repo: base.forInstance(user.instanceId), env: {}, params: {}, query: {}, ...extra });
+
+// Voorbeelden met verzonnen gegevens.
+const KNAB = `KNAB EXPORT;;;;;;;;;;;;;;;
+Rekeningnummer;Transactiedatum;Valutacode;CreditDebet;Bedrag;Tegenrekeningnummer;Tegenrekeninghouder;Valutadatum;Betaalwijze;Omschrijving;Type betaling;Machtigingsnummer;Incassant ID;Adres;Referentie;Boekdatum
+NL00KNAB0000000001;14-03-2026;EUR;D;12,50;NL00BANK0000000002;Speelgoedwinkel;14-03-2026;Betaalpas;Duplo;;;;;;14-03-2026
+NL00KNAB0000000001;15-03-2026;EUR;C;1.234,56;NL00BANK0000000003;Gastouderbureau;15-03-2026;Overboeking;"Uitbetaling februari; kind";;;;;;15-03-2026
+NL00KNAB0000000001;15-03-2026;EUR;D;3,20;;Bakker;15-03-2026;Betaalpas;Brood;;;;;;15-03-2026
+NL00KNAB0000000001;15-03-2026;EUR;D;3,20;;Bakker;15-03-2026;Betaalpas;Brood;;;;;;15-03-2026
+`;
+const ING = `"Datum","Naam / Omschrijving","Rekening","Tegenrekening","Code","Af Bij","Bedrag (EUR)","Mutatiesoort","Mededelingen"
+"20260301","Supermarkt","NL00INGB0000000009","","BA","Af","25,10","Betaalautomaat","Fruit"
+`;
+const RABO = `"IBAN/BBAN","Munt","BIC","Volgnr","Datum","Rentedatum","Bedrag","Saldo na trn","Tegenrekening IBAN/BBAN","Naam tegenpartij","Omschrijving-1","Omschrijving-2","Omschrijving-3"
+"NL00RABO0000000008","EUR","RABONL2U","000000000000000001","2026-04-02","2026-04-02","-7,95","+100,00","","Boekhandel","Boek","over","spelen"
+`;
+const CAMT = `<?xml version="1.0" encoding="UTF-8"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Acct><Id><IBAN>NL00KNAB0000000001</IBAN></Id></Acct>
+<Ntry><Amt Ccy="EUR">45.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2026-05-01</Dt></BookgDt><NtryDtls><TxDtls><RltdPties><Cdtr><Nm>Verzekeraar &amp; Co</Nm></Cdtr><CdtrAcct><Id><IBAN>NL00BANK0000000004</IBAN></Id></CdtrAcct></RltdPties><RmtInf><Ustrd>Premie mei</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+<Ntry><Amt Ccy="EUR">100.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2026-05-02</Dt></BookgDt><NtryDtls><TxDtls><RltdPties><Dbtr><Nm>Bureau</Nm></Dbtr></RltdPties><RmtInf><Ustrd>April</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+</Stmt></BkToCstmrStmt></Document>`;
+
+test('afschriften inlezen: Knab, ING, Rabobank en CAMT.053', () => {
+  assert.equal(parseAmount('1.234,56'), 1234.56); assert.equal(parseAmount('-7,95'), -7.95); assert.equal(parseAmount('+100,00'), 100); assert.equal(parseAmount('12.5'), 12.5); assert.equal(parseAmount('x'), null);
+  assert.equal(parseDate('20260301'), '2026-03-01'); assert.equal(parseDate('1-3-2026'), '2026-03-01'); assert.equal(parseDate('2026-03-01'), '2026-03-01'); assert.equal(parseDate('maart'), null);
+  const k = parseStatement(KNAB);
+  assert.deepEqual(k.map((r) => [r.date, r.amount, r.counterparty, r.description]), [['2026-03-14', -12.5, 'Speelgoedwinkel', 'Duplo'], ['2026-03-15', 1234.56, 'Gastouderbureau', 'Uitbetaling februari; kind'], ['2026-03-15', -3.2, 'Bakker', 'Brood'], ['2026-03-15', -3.2, 'Bakker', 'Brood']]);
+  assert.equal(k[0].ownIban, 'NL00KNAB0000000001'); assert.equal(k[0].counterIban, 'NL00BANK0000000002');
+  assert.deepEqual(parseStatement(ING).map((r) => [r.date, r.amount, r.counterparty, r.description, r.ownIban]), [['2026-03-01', -25.1, 'Supermarkt', 'Fruit', 'NL00INGB0000000009']]);
+  assert.deepEqual(parseStatement(RABO).map((r) => [r.date, r.amount, r.counterparty, r.description]), [['2026-04-02', -7.95, 'Boekhandel', 'Boek over spelen']]);
+  assert.deepEqual(parseStatement(CAMT).map((r) => [r.date, r.amount, r.counterparty, r.counterIban, r.description, r.ownIban]), [['2026-05-01', -45, 'Verzekeraar & Co', 'NL00BANK0000000004', 'Premie mei', 'NL00KNAB0000000001'], ['2026-05-02', 100, 'Bureau', '', 'April', 'NL00KNAB0000000001']]);
+  assert.throws(() => parseStatement('a;b\n1;2\n'), /datum en bedrag/);
+});
+
+test('rekeningen, importeren zonder dubbelen, aan/uit, soort, koppelen en verwijderen', async () => {
+  const u = beheerder('banka');
+  await assert.rejects(run(b.listBankAccounts, gebruiker('banka')), { status: 403 });
+  await assert.rejects(run(b.createBankAccount, beheerder('banka', []), { body: { name: 'x', kind: 'zakelijk' } }), (e) => e.status === 403 && e.extra.code === 'module_off');
+  await assert.rejects(run(b.createBankAccount, u, { body: { name: 'Knab', kind: 'privé' } }), { status: 400 });
+  await assert.rejects(run(b.createBankAccount, u, { body: { name: 'Knab', kind: 'gemengd', iban: 'geen iban' } }), { status: 400 });
+  const gem = (await run(b.createBankAccount, u, { body: { name: 'Knab', kind: 'gemengd', iban: 'nl00 knab 0000 0000 01' } })).jsonBody;
+  assert.equal(gem.iban, 'NL00KNAB0000000001');
+  const zak = (await run(b.createBankAccount, u, { body: { name: 'ING zakelijk', kind: 'zakelijk' } })).jsonBody;
+  // verkeerde rekening
+  await assert.rejects(run(b.importBank, u, { body: { accountId: gem.id, content: ING } }), (e) => e.status === 400 && /niet van Knab/.test(e.message));
+  await assert.rejects(run(b.importBank, u, { body: { accountId: gem.id, content: 'onzin' } }), { status: 400 });
+  const imp = (await run(b.importBank, u, { body: { accountId: gem.id, content: KNAB } })).jsonBody;
+  assert.deepEqual(imp, { added: 4, skipped: 0, from: '2026-03-14', to: '2026-03-15' });
+  // nog een keer: niets dubbel
+  assert.deepEqual((await run(b.importBank, u, { body: { accountId: gem.id, content: KNAB } })).jsonBody.added, 0);
+  assert.equal((await run(b.importBank, u, { body: { accountId: zak.id, content: ING } })).jsonBody.added, 1);
+  let txs = (await run(b.listBankTransactions, u, { query: { year: '2026' } })).jsonBody.transactions;
+  assert.equal(txs.length, 5);
+  // gemengd: alles uit; zakelijk: alles aan; bijgeschreven regels hebben geen soort
+  assert.ok(txs.filter((t) => t.accountId === gem.id).every((t) => t.include === false));
+  assert.ok(txs.filter((t) => t.accountId === zak.id).every((t) => t.include === true));
+  const duplo = txs.find((t) => t.description === 'Duplo'), bureau = txs.find((t) => t.amount > 0);
+  assert.equal(bureau.category, null); assert.equal(duplo.category, 'overig');
+  // aanzetten en soort kiezen
+  const upd = (await run(b.updateBankTransaction, u, { params: { id: duplo.id }, body: { include: true, category: 'speelgoed' } })).jsonBody;
+  assert.deepEqual([upd.include, upd.category], [true, 'speelgoed']);
+  await assert.rejects(run(b.updateBankTransaction, u, { params: { id: bureau.id }, body: { category: 'eten' } }), { status: 400 });
+  // koppelen aan een handmatige kostenpost; een tweede regel aan dezelfde post kan niet
+  const cost = (await run(c.createCost, u, { body: { date: '2026-03-14', amount: 12.5, category: 'speelgoed', description: 'Duplo (bon)' } })).jsonBody;
+  await run(b.updateBankTransaction, u, { params: { id: duplo.id }, body: { costId: cost.id } });
+  const brood = txs.find((t) => t.description === 'Brood');
+  await assert.rejects(run(b.updateBankTransaction, u, { params: { id: brood.id }, body: { costId: cost.id } }), (e) => e.status === 400 && /andere bankregel/.test(e.message));
+  await assert.rejects(run(b.updateBankTransaction, u, { params: { id: duplo.id }, body: { costId: 'bestaatniet1' } }), { status: 400 });
+  // kostenpost verwijderen: de koppeling verdwijnt
+  await run(c.deleteCost, u, { params: { id: cost.id } });
+  assert.equal((await base.forInstance('banka').getBankTx(duplo.id)).costId, null);
+  // regel verwijderen en weer importeren: komt terug
+  assert.equal((await run(b.deleteBankTransaction, u, { params: { id: brood.id } })).status, 204);
+  assert.equal((await run(b.importBank, u, { body: { accountId: gem.id, content: KNAB } })).jsonBody.added, 1);
+  // andere administratie ziet niets
+  assert.deepEqual((await run(b.listBankTransactions, beheerder('bankb'))).jsonBody.transactions, []);
+  await assert.rejects(run(b.updateBankTransaction, beheerder('bankb'), { params: { id: duplo.id }, body: { include: false } }), { status: 404 });
+  // rekening verwijderen: met haar regels
+  const accs = (await run(b.listBankAccounts, u)).jsonBody.accounts;
+  assert.deepEqual(accs.map((a) => [a.name, a.transactions]), [['ING zakelijk', 1], ['Knab', 4]]);
+  assert.equal((await run(b.deleteBankAccount, u, { params: { id: gem.id } })).status, 204);
+  txs = (await run(b.listBankTransactions, u)).jsonBody.transactions;
+  assert.deepEqual(txs.map((t) => t.accountId), [zak.id]);
+});

@@ -1,0 +1,136 @@
+const crypto = require('node:crypto');
+const { HttpError } = require('./errors');
+const perm = require('./permissions');
+const { parseStatement } = require('./bankparse');
+const { COST_CATEGORIES } = require('./costs');
+
+// Module Financieel plus, deel 3: bankrekeningen en afschriften importeren (alleen de beheerder, net als kosten).
+// - Een rekening is 'zakelijk' (alleen voor de opvang: elke regel telt mee) of 'gemengd' (ook privé: na het importeren staat elke regel
+//   uit en zet de gastouder aan wat bij de opvang hoort).
+// - Afgeschreven regels die meetellen, tellen in het jaaroverzicht als kosten, tenzij ze gekoppeld zijn aan een handmatige kostenpost:
+//   dan telt alleen die (niets dubbel). Bijgeschreven regels staan erbij, maar de opbrengst komt uit de uren.
+// - Opslag in de instellingentabel: rekening bank:<id>, regel btx:<id>. Het id van een regel is een hash van rekening, datum, bedrag,
+//   tegenpartij, omschrijving en volgnummer, zodat hetzelfde afschrift nog eens importeren niets dubbel toevoegt.
+const KINDS = ['zakelijk', 'gemengd'];
+const ID = /^[a-z0-9]{6,20}$/;
+const TXID = /^[a-f0-9]{16}$/;
+const MAX_TEXT = 5 * 1024 * 1024, MAX_ROWS = 5000;
+const bad = (msg) => new HttpError(400, msg);
+const guard = (user, write) => { perm.requireModule(user, 'financieel'); perm.require(user, write ? 'costs:write' : 'costs:read'); };
+const clean = (s) => (typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f]/g, ' ').trim() : '');
+
+function parseAccount(b = {}) {
+  const name = clean(b.name);
+  if (!name) throw bad('Geef de rekening een naam.');
+  if (name.length > 60) throw bad('De naam is te lang (hoogstens 60 tekens).');
+  if (!KINDS.includes(b.kind)) throw bad('Kies of de rekening zakelijk of gemengd is.');
+  const iban = clean(b.iban).replace(/\s/g, '').toUpperCase() || null;
+  if (iban && !/^[A-Z]{2}\d{2}[A-Z0-9]{8,30}$/.test(iban)) throw bad('Dit is geen geldig IBAN.');
+  return { name, kind: b.kind, iban };
+}
+const accountOf = async (repo, id) => {
+  const a = typeof id === 'string' && ID.test(id) ? await repo.getBankAccount(id) : null;
+  if (!a) throw new HttpError(404, 'Rekening niet gevonden.');
+  return a;
+};
+
+async function listBankAccounts({ user, repo }) {
+  guard(user, false);
+  const [accounts, txs] = await Promise.all([repo.listBankAccounts(), repo.listBankTx()]);
+  const count = (id) => txs.filter((t) => t.accountId === id).length;
+  return { status: 200, jsonBody: { accounts: accounts.sort((a, b) => a.name.localeCompare(b.name, 'nl')).map((a) => ({ ...a, transactions: count(a.id) })), kinds: KINDS } };
+}
+async function createBankAccount({ user, repo, body, now = new Date() }) {
+  guard(user, true);
+  const a = { id: crypto.randomBytes(8).toString('hex'), ...parseAccount(body), at: now.toISOString() };
+  await repo.saveBankAccount(a);
+  return { status: 201, jsonBody: a };
+}
+async function updateBankAccount({ user, repo, params, body }) {
+  guard(user, true);
+  const next = { ...(await accountOf(repo, params.id)), ...parseAccount(body) };
+  await repo.saveBankAccount(next);
+  return { status: 200, jsonBody: next };
+}
+// Verwijdert de rekening met al haar geïmporteerde regels (handmatige kosten blijven).
+async function deleteBankAccount({ user, repo, params }) {
+  guard(user, true);
+  if (typeof params.id !== 'string' || !ID.test(params.id)) throw new HttpError(404, 'Rekening niet gevonden.');
+  const txs = (await repo.listBankTx()).filter((t) => t.accountId === params.id);
+  await repo.deleteBankTxs(txs.map((t) => t.id));
+  await repo.deleteBankAccount(params.id);
+  return { status: 204 };
+}
+
+// POST /api/bank/import { accountId, content } — content is de tekst van het bestand (CSV of CAMT.053).
+async function importBank({ user, repo, body, now = new Date() }) {
+  guard(user, true);
+  const b = body || {};
+  const account = await accountOf(repo, b.accountId);
+  if (typeof b.content !== 'string' || !b.content.trim()) throw bad('Kies een bestand.');
+  if (b.content.length > MAX_TEXT) throw bad('Het bestand is te groot (hoogstens 5 MB). Exporteer een kortere periode.');
+  let rows;
+  try { rows = parseStatement(b.content); } catch (e) { throw bad(e.message); }
+  if (!rows.length) throw bad('In dit bestand staan geen regels die te lezen zijn.');
+  // Staan er meer rekeningen in het bestand, dan alleen die van deze rekening; is het een andere rekening, dan weigeren.
+  if (account.iban && rows.some((r) => r.ownIban)) {
+    const mine = rows.filter((r) => r.ownIban.toUpperCase() === account.iban);
+    if (!mine.length) throw bad(`Dit afschrift is niet van ${account.name} (${account.iban}).`);
+    rows = mine;
+  }
+  if (rows.length > MAX_ROWS) throw bad(`Te veel regels (${rows.length}; hoogstens ${MAX_ROWS}). Exporteer een kortere periode.`);
+  const existing = new Set((await repo.listBankTx()).map((t) => t.id));
+  const seen = new Map(), add = [];
+  for (const r of rows) {
+    const key = [account.id, r.date, r.amount.toFixed(2), r.counterparty, r.description].join('|');
+    const n = (seen.get(key) || 0) + 1; seen.set(key, n);
+    const id = crypto.createHash('sha256').update(`${key}|${n}`).digest('hex').slice(0, 16);
+    if (existing.has(id)) continue;
+    add.push({ id, accountId: account.id, date: r.date, amount: r.amount, counterparty: r.counterparty, counterIban: r.counterIban || null, description: r.description,
+      include: account.kind === 'zakelijk', category: r.amount < 0 ? 'overig' : null, costId: null, at: now.toISOString() });
+  }
+  await repo.saveBankTxs(add);
+  const dates = rows.map((r) => r.date).sort();
+  return { status: 200, jsonBody: { added: add.length, skipped: rows.length - add.length, from: dates[0], to: dates[dates.length - 1] } };
+}
+
+// GET /api/bank/transactions?year=JJJJ
+async function listBankTransactions({ user, repo, query }) {
+  guard(user, false);
+  const year = query && query.year;
+  if (year !== undefined && !/^\d{4}$/.test(String(year))) throw bad('Geef een jaar op als JJJJ.');
+  const list = (await repo.listBankTx()).filter((t) => !year || t.date.startsWith(`${year}-`)).sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
+  return { status: 200, jsonBody: { transactions: list } };
+}
+// PUT /api/bank/transactions/{id} { include?, category?, costId? } — alleen wat meegegeven is verandert.
+async function updateBankTransaction({ user, repo, params, body }) {
+  guard(user, true);
+  const t = typeof params.id === 'string' && TXID.test(params.id) ? await repo.getBankTx(params.id) : null;
+  if (!t) throw new HttpError(404, 'Regel niet gevonden.');
+  const b = body || {}, next = { ...t };
+  if (b.include !== undefined) { if (typeof b.include !== 'boolean') throw bad('Ongeldige keuze.'); next.include = b.include; }
+  if (b.category !== undefined) {
+    if (t.amount >= 0) throw bad('Alleen afgeschreven regels hebben een soort kosten.');
+    if (!COST_CATEGORIES.includes(b.category)) throw bad('Kies een soort kosten.');
+    next.category = b.category;
+  }
+  if (b.costId !== undefined) {
+    if (b.costId === null || b.costId === '') next.costId = null;
+    else {
+      if (t.amount >= 0) throw bad('Alleen een afgeschreven regel kan bij een kostenpost horen.');
+      if (typeof b.costId !== 'string' || !ID.test(b.costId) || !(await repo.getCost(b.costId))) throw bad('Kies een kostenpost uit de lijst.');
+      if ((await repo.listBankTx()).some((x) => x.costId === b.costId && x.id !== t.id)) throw bad('Deze kostenpost hoort al bij een andere bankregel.');
+      next.costId = b.costId;
+    }
+  }
+  await repo.saveBankTxs([next]);
+  return { status: 200, jsonBody: next };
+}
+async function deleteBankTransaction({ user, repo, params }) {
+  guard(user, true);
+  if (typeof params.id !== 'string' || !TXID.test(params.id)) throw new HttpError(404, 'Regel niet gevonden.');
+  await repo.deleteBankTxs([params.id]);
+  return { status: 204 };
+}
+
+module.exports = { listBankAccounts, createBankAccount, updateBankAccount, deleteBankAccount, importBank, listBankTransactions, updateBankTransaction, deleteBankTransaction };

@@ -188,6 +188,9 @@
   .yearcell small { display: block; color: var(--muted); font-size: .68rem; font-weight: 400; white-space: nowrap; }
   .yearcell.future { color: var(--muted); font-style: italic; }
   #yearTable tr.future td, #yearTable tr.future th { color: var(--muted); font-style: italic; }
+  .btx tr.off td { color: var(--muted); }
+  .btx td { vertical-align: top; }
+  .btx select { font-size: .8rem; padding: 3px 4px; max-width: 220px; }
   tr.cur-row td, tr.cur-row th { background: color-mix(in srgb, var(--accent) 12%, transparent); }
   .tip { position: absolute; z-index: 5; pointer-events: none; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
     padding: 8px 10px; font-size: .8rem; box-shadow: 0 4px 14px rgba(0, 0, 0, .18); white-space: nowrap; }
@@ -481,6 +484,34 @@
     <div class="card" id="costCard" hidden>
       <h2 id="costTitle"></h2>
       <div id="costList"></div>
+    </div>
+    <div class="card noprint" id="btxCard" hidden>
+      <h2 id="btxTitle"></h2>
+      <div class="grid2" id="btxImport">
+        <div><label for="btxAcc">Rekening</label><select id="btxAcc"></select></div>
+        <div><label for="btxFile">Afschrift (CSV of CAMT.053)</label><input type="file" id="btxFile" accept=".csv,.txt,.xml,.053"></div>
+        <div class="wide"><button class="btn" type="button" id="btxGo">Importeren</button></div>
+      </div>
+      <div class="ok" id="btxOk"></div><div class="err" id="btxErr"></div>
+      <p class="hint">Afgeschreven regels die meetellen, tellen in het jaaroverzicht als kosten. Hoort een regel bij een kostenpost die je al hebt ingevoerd, koppel hem dan: dan telt alleen die kostenpost. Bijgeschreven regels staan erbij, maar de opbrengst komt uit de uren. Hetzelfde afschrift nog eens importeren voegt niets dubbel toe; een verwijderde regel komt dan wel terug.</p>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:6px 0">
+        <select id="btxFilterAcc" style="max-width:220px"></select>
+        <label style="display:flex;gap:6px;align-items:center;margin:0;width:auto;white-space:nowrap"><input type="checkbox" id="btxOnlyOut" checked> Alleen afgeschreven</label>
+        <label style="display:flex;gap:6px;align-items:center;margin:0;width:auto;white-space:nowrap"><input type="checkbox" id="btxOnlyOn"> Alleen wat meetelt</label>
+      </div>
+      <div class="scrollx" id="btxList"></div>
+    </div>
+    <div class="card noprint" id="bankCard" hidden>
+      <h2>Bankrekeningen</h2>
+      <div id="bankList"></div>
+      <form id="bankForm" class="grid2" style="margin-top:10px">
+        <div><label for="bankName">Naam</label><input type="text" id="bankName" maxlength="60" placeholder="Bijvoorbeeld Knab" required></div>
+        <div><label for="bankIban">IBAN (optioneel)</label><input type="text" id="bankIban" maxlength="40"></div>
+        <div class="wide"><label for="bankKind">Soort rekening</label><select id="bankKind"><option value="zakelijk">Zakelijk: alleen voor de opvang, elke regel telt mee</option><option value="gemengd">Gemengd: ook privé, je kiest zelf welke regels meetellen</option></select></div>
+        <div class="wide" style="display:flex;gap:6px"><button class="btn" id="bankSave">Rekening toevoegen</button><button class="btn secondary" type="button" id="bankCancel" hidden>Annuleren</button></div>
+      </form>
+      <div class="err" id="bankErr"></div>
+      <p class="hint">Met een IBAN controleert de import of het afschrift van deze rekening is.</p>
     </div>
     <div class="actions noprint"><button class="btn secondary" id="finPrint">Afdrukken</button></div>
   </section>
@@ -3155,11 +3186,11 @@
 
   // --- Module Financieel plus: kosten en jaaroverzicht (alleen de beheerder; zie backend/src/costs.js) ---
   const COST_CAT = { speelgoed: 'Speelgoed en materiaal', eten: 'Eten en drinken', uitjes: 'Uitjes', inrichting: 'Inrichting en veiligheid', opleiding: 'Opleiding en certificaten', verzekering: 'Verzekeringen', communicatie: 'Telefoon en internet', vervoer: 'Vervoer', overig: 'Overig' };
-  const costs = { year: null, list: [], recurring: [], edit: null };
+  const costs = { year: null, list: [], recurring: [], edit: null, accounts: [], txs: [], bankEdit: null };
   const finPlus = () => hasModule('financieel') && can('costs:read');
   async function loadCosts(year) {
-    const [r, rr] = await Promise.all([guard(() => api('GET', `costs?year=${year}`)), guard(() => api('GET', 'costs/recurring'))]);
-    if (r && rr) { costs.year = year; costs.list = r.costs; costs.recurring = rr.recurring; }
+    const [r, rr, ba, bt] = await Promise.all([guard(() => api('GET', `costs?year=${year}`)), guard(() => api('GET', 'costs/recurring')), guard(() => api('GET', 'bank/accounts')), guard(() => api('GET', `bank/transactions?year=${year}`))]);
+    if (r && rr && ba && bt) { costs.year = year; costs.list = r.costs; costs.recurring = rr.recurring; costs.accounts = ba.accounts; costs.txs = bt.transactions; }
     if (hasModule('documenten') && can('documents:read') && !docs.length) { const d = await guard(() => api('GET', 'documents')); if (d) docs = d.documents; }
   }
   // Data waarop terugkerende kosten vallen in een jaar: vanaf de begindatum elke 1, 3 of 12 maanden op dezelfde dag (of de laatste dag van een kortere maand), t/m de einddatum.
@@ -3178,12 +3209,13 @@
   // Jaaroverzicht: opbrengst (uit de tabel opbrengst per kind) min kosten, per maand en per soort kosten. Maanden na deze maand zijn een verwachting.
   async function renderYear(year, revenue, nowM, seq) {
     const on = finPlus();
-    ['yearCard', 'costCard'].forEach((id) => { $(id).hidden = !on; });
+    ['yearCard', 'costCard', 'btxCard', 'bankCard'].forEach((id) => { $(id).hidden = !on; });
     $('costForm').hidden = !on || !can('costs:write');
     if (!on) return;
     if (costs.year !== year) { await loadCosts(year); if (seq !== finSeq) return; }
     const items = [...costs.list.filter((c) => c.date.startsWith(`${year}-`)).map((c) => ({ date: c.date, amount: c.amount, category: c.category })),
-      ...costs.recurring.flatMap((r) => occurrences(r, year).map((date) => ({ date, amount: r.amount, category: r.category })))];
+      ...costs.recurring.flatMap((r) => occurrences(r, year).map((date) => ({ date, amount: r.amount, category: r.category }))),
+      ...bankCosts(year).map((t) => ({ date: t.date, amount: -t.amount, category: t.category || 'overig' }))];
     const months = yearMonths(year), future = months.map((m) => m > nowM);
     const perMonth = months.map((m) => items.filter((c) => c.date.startsWith(m)).reduce((t, c) => t + c.amount, 0));
     const sum = (arr, pick) => arr.reduce((t, v, i) => t + (pick(i) ? v : 0), 0);
@@ -3198,7 +3230,92 @@
     const cats = Object.keys(COST_CAT).map((k) => [k, items.filter((c) => c.category === k).reduce((t, c) => t + c.amount, 0)]).filter(([, v]) => v > 0.005);
     $('yearCats').innerHTML = cats.length ? `<h3 class="subhead">Kosten per soort${anyFuture ? ' (met verwachting)' : ''}</h3><table class="fin-table">${cats.map(([k, v]) => `<tr><th>${esc(COST_CAT[k])}</th><td class="num">${euro(v)}</td></tr>`).join('')}</table>` : '';
     renderCosts(year, costs.list.filter((c) => c.date.startsWith(`${year}-`)));
+    renderBank(year);
   }
+  // Bankregels die als kosten tellen: afgeschreven, aan, en niet gekoppeld aan een (nog bestaande) handmatige kostenpost.
+  const bankCosts = (year) => costs.txs.filter((t) => t.date.startsWith(`${year}-`) && t.amount < 0 && t.include && !(t.costId && costs.list.some((c) => c.id === t.costId)));
+  const BANK_KIND = { zakelijk: 'zakelijk', gemengd: 'gemengd (ook privé)' };
+  function renderBank(year) {
+    const edit = can('costs:write'), accName = (id) => (costs.accounts.find((a) => a.id === id) || {}).name || '?';
+    $('bankForm').hidden = !edit; $('btxImport').hidden = !edit || !costs.accounts.length;
+    $('bankList').innerHTML = costs.accounts.length ? costs.accounts.map((a) => `<div class="entry"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(a.name)} <span class="tag">${esc(BANK_KIND[a.kind])}</span></div>
+      <div class="meta">${a.iban ? `${esc(a.iban)} · ` : ''}${a.transactions} ${a.transactions === 1 ? 'regel' : 'regels'}</div></div>
+      ${edit ? `<div class="act"><button class="link" type="button" data-bankedit="${esc(a.id)}" title="Wijzigen">✎</button><button class="link" type="button" data-bankdel="${esc(a.id)}" title="Verwijderen">✕</button></div>` : ''}</div>`).join('')
+      : '<div class="empty">Nog geen bankrekeningen. Voeg er hieronder een toe om afschriften te importeren.</div>';
+    const keepAcc = $('btxAcc').value, keepF = $('btxFilterAcc').value;
+    $('btxAcc').innerHTML = costs.accounts.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('');
+    if (keepAcc) $('btxAcc').value = keepAcc;
+    $('btxFilterAcc').innerHTML = `<option value="">Alle rekeningen</option>${costs.accounts.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('')}`;
+    $('btxFilterAcc').value = costs.accounts.some((a) => a.id === keepF) ? keepF : '';
+    $('btxTitle').textContent = `Bankregels ${year}`;
+    const f = $('btxFilterAcc').value, out = $('btxOnlyOut').checked, onOnly = $('btxOnlyOn').checked;
+    const list = costs.txs.filter((t) => t.date.startsWith(`${year}-`) && (!f || t.accountId === f) && (!out || t.amount < 0) && (!onOnly || t.include));
+    const yearCosts = costs.list.filter((c) => c.date.startsWith(`${year}-`));
+    const linkedBy = new Map(costs.txs.filter((t) => t.costId).map((t) => [t.costId, t.id]));
+    const tot = list.filter((t) => t.amount < 0 && t.include).reduce((s2, t) => s2 - t.amount, 0);
+    const dis = edit ? '' : ' disabled';
+    $('btxList').innerHTML = !costs.txs.some((t) => t.date.startsWith(`${year}-`)) ? `<div class="empty">Nog geen bankregels in ${year}.</div>` : !list.length ? '<div class="empty">Geen regels met deze keuze.</div>'
+      : `<table class="fin-table btx"><tr><th>Telt mee</th><th>Datum</th><th>Tegenpartij en omschrijving</th><th class="num">Bedrag</th><th>Soort / kostenpost</th><th></th></tr>${list.map((t) => {
+        const cands = yearCosts.filter((c) => !linkedBy.has(c.id) || linkedBy.get(c.id) === t.id).sort((a, b) => Math.abs(a.amount + t.amount) - Math.abs(b.amount + t.amount) || a.date.localeCompare(b.date));
+        const linked = t.costId && yearCosts.some((c) => c.id === t.costId);
+        return `<tr${t.include ? '' : ' class="off"'}><td><input type="checkbox" data-btxinc="${esc(t.id)}"${t.include ? ' checked' : ''}${dis} aria-label="Telt mee"></td><td style="white-space:nowrap">${nlDate(t.date)}</td>
+        <td style="min-width:180px;overflow-wrap:anywhere"><strong>${esc(t.counterparty || '–')}</strong>${t.description ? `<small style="display:block;color:var(--muted)">${esc(t.description)}</small>` : ''}${costs.accounts.length > 1 ? `<small style="display:block;color:var(--muted)">${esc(accName(t.accountId))}</small>` : ''}</td>
+        <td class="num" style="white-space:nowrap">${t.amount < 0 ? `− ${euro(-t.amount)}` : `+ ${euro(t.amount)}`}</td>
+        <td>${t.amount < 0 ? `<select data-btxcat="${esc(t.id)}"${dis || (linked ? ' disabled title="De soort komt van de gekoppelde kostenpost"' : '')}>${Object.entries(COST_CAT).map(([k, l]) => `<option value="${k}"${k === t.category ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>
+          <select data-btxlink="${esc(t.id)}"${dis} style="margin-top:4px"><option value="">Geen kostenpost</option>${cands.map((c) => `<option value="${esc(c.id)}"${c.id === t.costId ? ' selected' : ''}>${esc(`${nlDate(c.date)} ${c.description} (${euro(c.amount)})`)}</option>`).join('')}</select>` : '<small style="color:var(--muted)">bijgeschreven</small>'}</td>
+        <td>${edit ? `<button class="link" type="button" data-btxdel="${esc(t.id)}" title="Verwijderen">✕</button>` : ''}</td></tr>`;
+      }).join('')}<tr><th colspan="3">Afgeschreven en telt mee</th><th class="num">${euro(tot)}</th><th colspan="2"></th></tr></table>`;
+  }
+  ['btxFilterAcc', 'btxOnlyOut', 'btxOnlyOn'].forEach((id) => $(id).addEventListener('change', () => renderBank(fin.year)));
+  const bankReload = async () => { costs.year = null; await renderFin(); };
+  $('btxGo').onclick = async () => {
+    $('btxOk').textContent = ''; $('btxErr').textContent = '';
+    const file = $('btxFile').files[0];
+    try {
+      if (!file) throw new Error('Kies een bestand.');
+      if (file.size > 5 * 1024 * 1024) throw new Error('Het bestand is te groot (hoogstens 5 MB). Exporteer een kortere periode.');
+      $('btxGo').disabled = true;
+      const r = await api('POST', 'bank/import', { accountId: $('btxAcc').value, content: await file.text() });
+      $('btxOk').textContent = `${r.added} ${r.added === 1 ? 'regel' : 'regels'} toegevoegd${r.skipped ? `, ${r.skipped} ${r.skipped === 1 ? 'stond' : 'stonden'} er al` : ''} (${nlDate(r.from)} t/m ${nlDate(r.to)}).${costs.accounts.find((a) => a.id === $('btxAcc').value)?.kind === 'gemengd' && r.added ? ' Gemengde rekening: zet aan wat bij de opvang hoort.' : ''}`;
+      $('btxFile').value = '';
+      if (r.from && r.from.slice(0, 4) !== String(fin.year) && r.to.slice(0, 4) !== String(fin.year)) fin.year = Number(r.to.slice(0, 4));
+      await bankReload();
+    } catch (e) { if (!e.noAccess) $('btxErr').textContent = e.message; }
+    $('btxGo').disabled = false;
+  };
+  $('btxList').addEventListener('change', async (ev) => {
+    const d = ev.target.dataset, id = d.btxinc || d.btxcat || d.btxlink;
+    if (!id) return;
+    const body = d.btxinc ? { include: ev.target.checked } : d.btxcat ? { category: ev.target.value } : { costId: ev.target.value || null };
+    const r = await guard(() => api('PUT', `bank/transactions/${id}`, body));
+    if (r) { costs.txs = costs.txs.map((t) => (t.id === id ? r : t)); } else ev.target.checked = !ev.target.checked;
+    await renderFin();
+  });
+  $('btxList').addEventListener('click', async (ev) => {
+    const id = ev.target.dataset.btxdel;
+    if (!id) return;
+    if (await guard(() => api('DELETE', `bank/transactions/${id}`).then(() => true))) { costs.txs = costs.txs.filter((t) => t.id !== id); await renderFin(); }
+  });
+  const resetBankForm = () => { costs.bankEdit = null; $('bankForm').reset(); $('bankSave').textContent = 'Rekening toevoegen'; $('bankCancel').hidden = true; };
+  $('bankCancel').onclick = () => { resetBankForm(); $('bankErr').textContent = ''; };
+  $('bankForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault(); $('bankErr').textContent = '';
+    const body = { name: $('bankName').value, iban: $('bankIban').value, kind: $('bankKind').value };
+    try {
+      if (costs.bankEdit) await api('PUT', `bank/accounts/${costs.bankEdit}`, body); else await api('POST', 'bank/accounts', body);
+      resetBankForm(); await bankReload();
+    } catch (e) { if (!e.noAccess) $('bankErr').textContent = e.message; }
+  });
+  $('bankList').addEventListener('click', async (ev) => {
+    const d = ev.target.dataset, a = costs.accounts.find((x) => x.id === (d.bankedit || d.bankdel));
+    if (!a) return;
+    if (d.bankedit) {
+      costs.bankEdit = a.id; $('bankName').value = a.name; $('bankIban').value = a.iban || ''; $('bankKind').value = a.kind;
+      $('bankSave').textContent = 'Opslaan'; $('bankCancel').hidden = false; $('bankForm').scrollIntoView({ block: 'nearest' });
+    } else if (confirm(`Rekening "${a.name}" verwijderen, met ${a.transactions} geïmporteerde ${a.transactions === 1 ? 'regel' : 'regels'}?\n\nHandmatige kosten blijven staan.`)) {
+      if (await guard(() => api('DELETE', `bank/accounts/${a.id}`).then(() => true))) { if (costs.bankEdit === a.id) resetBankForm(); await bankReload(); }
+    }
+  });
   function renderCosts(year, list) {
     const edit = can('costs:write'), docOf = (id) => docs.find((d) => d.id === id);
     $('costTitle').textContent = `Kosten ${year}`;
@@ -3217,7 +3334,7 @@
       <div class="meta">${esc(COST_CAT[r.category] || r.category)} · vanaf ${nlDate(r.start)}${r.end ? ` t/m ${nlDate(r.end)}` : ''} · in ${year} ${n}× = ${euro(n * r.amount)}</div></div>${act('rcost', r.id)}</div>`; }).join('');
     const sorted = [...list].sort((a, b) => b.date.localeCompare(a.date) || (b.at || '').localeCompare(a.at || ''));
     const oneHtml = sorted.map((c) => { const d = c.documentId && docOf(c.documentId); return `<div class="entry"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(c.description)} <span class="tag">${euro(c.amount)}</span></div>
-      <div class="meta">${nlDate(c.date)} · ${esc(COST_CAT[c.category] || c.category)}${c.documentId ? ` · ${d ? `bon: ${esc(d.title)}` : 'bon verwijderd'}` : ''}</div></div>${act('cost', c.id)}</div>`; }).join('');
+      <div class="meta">${nlDate(c.date)} · ${esc(COST_CAT[c.category] || c.category)}${c.documentId ? ` · ${d ? `bon: ${esc(d.title)}` : 'bon verwijderd'}` : ''}${costs.txs.some((t) => t.costId === c.id) ? ' · <span class="tag">gekoppeld aan bank</span>' : ' · handmatig'}</div></div>${act('cost', c.id)}</div>`; }).join('');
     $('costList').innerHTML = !rec.length && !sorted.length ? `<div class="empty">Nog geen kosten in ${year}.</div>`
       : `${rec.length ? `<h3 class="subhead">Terugkerend</h3>${recHtml}` : ''}${sorted.length ? `${rec.length ? '<h3 class="subhead">Eenmalig</h3>' : ''}${oneHtml}` : ''}`;
   }

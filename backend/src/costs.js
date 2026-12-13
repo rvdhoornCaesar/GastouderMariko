@@ -58,7 +58,11 @@ async function updateCost({ user, repo, params, body }) {
 
 async function deleteCost({ user, repo, params }) {
   guard(user, true);
-  await repo.deleteCost(parseCostId(params.id));
+  const id = parseCostId(params.id);
+  await repo.deleteCost(id);
+  // Hoorde er een bankregel bij, dan telt die weer zelf mee.
+  const linked = (await repo.listBankTx()).filter((t) => t.costId === id);
+  if (linked.length) await repo.saveBankTxs(linked.map((t) => ({ ...t, costId: null })));
   return { status: 204 };
 }
 
