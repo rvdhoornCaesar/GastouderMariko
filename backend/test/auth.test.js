@@ -9,6 +9,7 @@ const orgs = { main: { id: 'main', name: 'Gastouder Mariko', status: 'active' },
 const repoWith = (members = {}, identities = new Map()) => ({
   listMembershipsOf: async (email) => (members[email] || []).map((m) => ({ orgId: m.org, email, role: m.role })),
   getOrganisation: async (id) => orgs[id] || null,
+  getPlan: async () => null,   // geen plan: geen modules
   getIdentity: async (k) => identities.get(k) || null,
   setIdentity: async (k, e) => { identities.set(k, e); },
 });

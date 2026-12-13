@@ -1,6 +1,7 @@
 const { HttpError } = require('./errors');
 const { fixedUsers } = require('./admins');
 const { keySafe } = require('./repo');
+const { activeModules } = require('./billing');
 
 // Organisaties (administraties) en lidmaatschappen. Een gebruiker (e-mailadres) kan in meerdere organisaties zitten, met per organisatie een
 // rol (gebruiker of beheerder). Platformbeheer (de vaste gebruikers uit ALLOWED_USERS en de code, of een lokaal account met de vlag
@@ -84,7 +85,9 @@ async function resolveContext({ repo, email, requested, platformAdmin, denied = 
     active = mine[0] || null;
   }
   if (!active && !platformAdmin) throw new HttpError(403, 'Geen toegang.', denied);
-  return { organisations: mine, organisation: active ? { id: active.id, name: active.name } : null, instanceId: active ? active.id : null, role: active ? active.role : null };
+  // Modules die voor de actieve organisatie aanstaan (zie billing.js); rechten op een module vraagt een handler met perm.requireModule.
+  const modules = active ? activeModules(await repo.getPlan(active.id)) : [];
+  return { organisations: mine, organisation: active ? { id: active.id, name: active.name } : null, instanceId: active ? active.id : null, role: active ? active.role : null, modules };
 }
 
 module.exports = { FIRST_ORG, ROLES, ORG_HEADER, planSeed, seed, ensureSeeded, resetSeedCache, requestedOrganisation, resolveContext };

@@ -7,6 +7,7 @@ const { parsePlanning, runImport } = require('./import-planning');
 const hoursLogins = require('./hours-logins');
 const { presetName } = require('./names');
 const links = require('./links');
+const billing = require('./billing');
 
 // Platformbeheer: organisaties aanmaken en beheren. Wie platformbeheerder is ziet hier alleen organisaties (naam, aantallen), nooit de
 // gegevens erin: daarvoor moet je lid zijn. Verwijderen gaat in twee stappen: eerst "verwijderd" (leden raken direct hun toegang kwijt, de
@@ -166,6 +167,7 @@ async function purgeOrganisation({ user, repo, params, body, now = new Date() })
       accounts++;
     }
   }
+  await repo.deletePlan(o.id);
   await repo.deleteOrganisation(o.id);
   return { status: 200, jsonBody: { purged: o.id, ...data, members: members.length, accounts } };
 }
@@ -184,4 +186,48 @@ async function exportData({ user, repo, now = new Date() }) {
   return { status: 200, jsonBody: payload, headers: { 'content-disposition': `attachment; filename="export-${user.instanceId}-${now.toISOString().slice(0, 10)}.json"` } };
 }
 
-module.exports = { importPlanning, createAgency, updateAgency, RETENTION_DAYS, listOrganisations, createOrganisation, renameOrganisation, addOrganisationManager, deleteOrganisation, restoreOrganisation, purgeOrganisation, exportData };
+// --- Modules en prijzen (platformbeheer; zie billing.js). Er wordt nog niets gefactureerd: alleen berekend en getoond. ---
+const pricingOf = async (repo) => (await repo.getPricing()) || billing.DEFAULT_PRICING;
+const planOf = async (repo, id) => (await repo.getPlan(id)) || billing.EMPTY_PLAN;
+
+// Standaardprijzen en de lijst met modules.
+async function getPricing({ user, repo }) {
+  requirePlatform(user);
+  return { status: 200, jsonBody: { pricing: await pricingOf(repo), modules: billing.MODULES } };
+}
+async function putPricing({ user, repo, body }) {
+  requirePlatform(user);
+  const pricing = billing.parsePricing(body);
+  await repo.setPricing(pricing);
+  return { status: 200, jsonBody: { pricing, modules: billing.MODULES } };
+}
+
+// Het plan van een organisatie: modules aan of uit (met proefperiode) en afwijkende prijsafspraken.
+async function getPlan({ user, repo, params }) {
+  requirePlatform(user);
+  const o = await organisationOf(repo, params.id);
+  return { status: 200, jsonBody: { plan: await planOf(repo, o.id) } };
+}
+async function putPlan({ user, repo, params, body }) {
+  requirePlatform(user);
+  const o = await organisationOf(repo, params.id);
+  const plan = billing.parsePlan(body);
+  await repo.setPlan(o.id, plan);
+  return { status: 200, jsonBody: { plan } };
+}
+
+// Maandbedragen van alle actieve organisaties: aantal actieve kinderen (alleen het aantal, geen namen) en de berekening per regel.
+async function billingOverview({ user, repo, query }) {
+  requirePlatform(user);
+  const month = v.parseMonth(query && query.month);
+  const defaults = await pricingOf(repo);
+  const rows = [];
+  for (const o of await repo.listOrganisations()) {
+    if (o.status !== 'active') continue;
+    const active = await billing.activeChildren(repo.forInstance(o.id), month);
+    rows.push({ id: o.id, name: o.name, ...billing.monthBill({ month, active, plan: await planOf(repo, o.id), defaults }) });
+  }
+  return { status: 200, jsonBody: { month, organisations: rows, total: Math.round(rows.reduce((t, r) => t + r.total, 0) * 100) / 100 } };
+}
+
+module.exports = { getPricing, putPricing, getPlan, putPlan, billingOverview, importPlanning, createAgency, updateAgency, RETENTION_DAYS, listOrganisations, createOrganisation, renameOrganisation, addOrganisationManager, deleteOrganisation, restoreOrganisation, purgeOrganisation, exportData };

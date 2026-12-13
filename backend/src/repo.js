@@ -187,6 +187,26 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
       if (!INSTANCE_ID.test(id)) return;
       try { await (await table('organisations')).deleteEntity('organisations', id); } catch (e) { if (e.statusCode !== 404) throw e; }
     },
+    // Prijzen en plannen (zie billing.js): standaardprijzen onder PartitionKey 'platform', het plan van een organisatie (modules en
+    // prijsafspraken) onder PartitionKey 'plans' met de id van de organisatie. Los van de organisatierij, zodat die niet verandert.
+    async getPricing() {
+      try { return JSON.parse((await (await table('organisations')).getEntity('platform', 'pricing')).value); } catch (e) { if (e.statusCode === 404) return null; throw e; }
+    },
+    async setPricing(p) {
+      await (await table('organisations')).upsertEntity({ partitionKey: 'platform', rowKey: 'pricing', value: JSON.stringify(p) }, 'Replace');
+    },
+    async getPlan(orgId) {
+      if (!INSTANCE_ID.test(orgId)) return null;
+      try { return JSON.parse((await (await table('organisations')).getEntity('plans', orgId)).value); } catch (e) { if (e.statusCode === 404) return null; throw e; }
+    },
+    async setPlan(orgId, plan) {
+      if (!INSTANCE_ID.test(orgId)) throw new Error('Ongeldige administratie.');
+      await (await table('organisations')).upsertEntity({ partitionKey: 'plans', rowKey: orgId, value: JSON.stringify(plan) }, 'Replace');
+    },
+    async deletePlan(orgId) {
+      if (!INSTANCE_ID.test(orgId)) return;
+      try { await (await table('organisations')).deleteEntity('plans', orgId); } catch (e) { if (e.statusCode !== 404) throw e; }
+    },
     // Gastouderbureaus: één gedeelde lijst voor alle administraties (beheerd door platformbeheerders), in dezelfde tabel als de organisaties maar
     // onder een eigen PartitionKey. Een bureau wordt nooit verwijderd, alleen op niet-actief gezet, zodat contracten ernaar kunnen blijven verwijzen.
     async listAgencies() {

@@ -118,4 +118,9 @@ route('addOrganisationManager', ['POST'], 'organisations/{id}/managers', handler
 route('deleteOrganisation', ['POST'], 'organisations/{id}/delete', handlers.deleteOrganisation);
 route('restoreOrganisation', ['POST'], 'organisations/{id}/restore', handlers.restoreOrganisation);
 route('purgeOrganisation', ['POST'], 'organisations/{id}/purge', handlers.purgeOrganisation);
+route('getPlan', ['GET'], 'organisations/{id}/plan', handlers.getPlan);
+route('putPlan', ['PUT'], 'organisations/{id}/plan', handlers.putPlan);
+route('getPricing', ['GET'], 'billing/pricing', handlers.getPricing);
+route('putPricing', ['PUT'], 'billing/pricing', handlers.putPricing);
+route('billingOverview', ['GET'], 'billing', handlers.billingOverview);
 route('exportData', ['GET'], 'export', handlers.exportData);
