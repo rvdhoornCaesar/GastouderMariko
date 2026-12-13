@@ -6,7 +6,7 @@ const perm = require('./permissions');
 // ontwikkelplan, het vluchtplan, betaalbewijzen van ouders, VOG en EHBO-certificaat. Alleen als de module aanstaat voor de organisatie
 // (zie billing.js) en met het recht documents:read (iedereen) of documents:write (beheerder).
 // De gegevens staan in de instellingentabel (doc:<id>), het bestand in Blob Storage (zie repo.js). Ophalen uit Portabase komt later.
-const CATEGORIES = ['ri', 'beleidsplan', 'vluchtplan', 'betaalbewijs', 'vog', 'ehbo', 'contract', 'overig'];
+const CATEGORIES = ['ri', 'beleidsplan', 'vluchtplan', 'betaalbewijs', 'vog', 'ehbo', 'contract', 'bon', 'overig'];   // bon: bon of factuur bij kosten (Financieel plus)
 const MAX_BYTES = 10 * 1024 * 1024;
 // Toegestane soorten bestanden, op extensie. Het type dat terug wordt gestuurd komt altijd uit deze lijst, nooit uit het verzoek.
 const TYPES = {

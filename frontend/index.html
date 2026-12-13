@@ -456,6 +456,29 @@
       <div class="legend" id="finLegend"></div>
       <div id="finChart" style="position: relative"><div class="tip" id="finTip" hidden></div></div>
     </div>
+    <!-- Module Financieel plus (alleen beheerder): kosten en jaaroverzicht. -->
+    <div class="card" id="yearCard" hidden>
+      <h2 id="yearTitle"></h2>
+      <div class="scrollx" id="yearTable"></div>
+      <div id="yearCats"></div>
+      <p class="hint" style="margin: 10px 0 0">Opbrengst = het bedrag uit de tabel hierboven (geschreven, gepland en vast) voor maanden tot en met deze maand; latere maanden tellen nog niet mee. Dit overzicht helpt bij de aangifte inkomstenbelasting, maar is geen belastingadvies: controleer de bedragen met de jaaropgave van het gastouderbureau en vraag bij twijfel een adviseur.</p>
+    </div>
+    <form class="card noprint" id="costForm" hidden>
+      <h2 id="costFormTitle">Kosten toevoegen</h2>
+      <div class="grid2">
+        <div><label for="costDate">Datum</label><input type="date" id="costDate" required></div>
+        <div><label for="costAmount">Bedrag (€)</label><input type="text" inputmode="decimal" id="costAmount" placeholder="0,00" required></div>
+        <div><label for="costCat">Soort</label><select id="costCat"></select></div>
+        <div><label for="costDesc">Omschrijving</label><input type="text" id="costDesc" maxlength="200" required></div>
+        <div class="wide" id="costDocBox"><label for="costDoc">Bon of factuur uit Documenten (optioneel)</label><select id="costDoc"></select></div>
+        <div class="wide" style="display:flex;gap:6px"><button class="btn" id="costSave">Toevoegen</button><button class="btn secondary" type="button" id="costCancel" hidden>Annuleren</button></div>
+      </div>
+      <div class="ok" id="costOk"></div><div class="err" id="costErr"></div>
+    </form>
+    <div class="card" id="costCard" hidden>
+      <h2 id="costTitle"></h2>
+      <div id="costList"></div>
+    </div>
     <div class="actions noprint"><button class="btn secondary" id="finPrint">Afdrukken</button></div>
   </section>
 
@@ -2116,6 +2139,9 @@
     $('finStatusLegend').innerHTML = kids.length ? statusLegend(year) : '';
     $('finWarn').textContent = missing ? `Voor sommige uren is geen tarief bekend (het bedrag telt als € 0). ${can('settings:write') ? 'Voeg een algemeen tarief toe bij Instellingen of vul een tarief in bij het contract.' : 'Vraag een beheerder een tarief toe te voegen.'}` : '';
 
+    await renderYear(year, months.map((m, i) => (m <= nowM ? [...cells[i].values()].reduce((t, c) => t + cellSum(c), 0) : null)), seq);
+    if (seq !== finSeq) return;
+
     // Grafiek: kolommen voor het gekozen jaar, of een lijn per jaar om jaren te vergelijken.
     const sumOf = (ch, key) => ch.months.map((_, i) => [...ch.cells[i].values()].reduce((t, c) => t + c[key], 0));
     if (fin.mode === 'lijn') {
@@ -3039,7 +3065,7 @@
 
   // --- Module Documenten (alleen als de module aanstaat voor de organisatie; zie backend/src/documents.js) ---
   const hasModule = (key) => !!(me && (me.modules || []).includes(key));
-  const DOC_CAT = { ri: 'Risico-inventarisatie (RI)', beleidsplan: 'Pedagogisch beleids- of ontwikkelplan', vluchtplan: 'Vluchtplan', betaalbewijs: 'Betaalbewijs', vog: 'VOG', ehbo: 'EHBO-certificaat', contract: 'Contract', overig: 'Overig' };
+  const DOC_CAT = { ri: 'Risico-inventarisatie (RI)', beleidsplan: 'Pedagogisch beleids- of ontwikkelplan', vluchtplan: 'Vluchtplan', betaalbewijs: 'Betaalbewijs', vog: 'VOG', ehbo: 'EHBO-certificaat', contract: 'Contract', bon: 'Bon of factuur (kosten)', overig: 'Overig' };
   let docs = [], docEdit = null;
   const kb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1).replace('.', ',')} MB` : `${Math.max(1, Math.round(n / 1024))} kB`);
   const daysUntil = (d) => Math.round((new Date(d + 'T12:00') - new Date(iso(new Date()) + 'T12:00')) / 86400000);
@@ -3121,6 +3147,83 @@
     } else if (d.docdel) {
       if (!confirm(`"${doc.title}" verwijderen?\n\nHet bestand is daarna alleen nog door de beheerder van het platform terug te halen (tot 30 dagen).`)) return;
       if (await guard(() => api('DELETE', `documents/${doc.id}`).then(() => true))) { if (docEdit === doc.id) resetDocForm(); await loadDocs(); }
+    }
+  });
+
+  // --- Module Financieel plus: kosten en jaaroverzicht (alleen de beheerder; zie backend/src/costs.js) ---
+  const COST_CAT = { speelgoed: 'Speelgoed en materiaal', eten: 'Eten en drinken', uitjes: 'Uitjes', inrichting: 'Inrichting en veiligheid', opleiding: 'Opleiding en certificaten', verzekering: 'Verzekeringen', communicatie: 'Telefoon en internet', vervoer: 'Vervoer', overig: 'Overig' };
+  const costs = { year: null, list: [], edit: null };
+  const finPlus = () => hasModule('financieel') && can('costs:read');
+  async function loadCosts(year) {
+    const r = await guard(() => api('GET', `costs?year=${year}`));
+    if (r) { costs.year = year; costs.list = r.costs; }
+    if (hasModule('documenten') && can('documents:read') && !docs.length) { const d = await guard(() => api('GET', 'documents')); if (d) docs = d.documents; }
+  }
+  // Jaaroverzicht: opbrengst (uit de tabel opbrengst per kind) min kosten, per maand en per soort kosten.
+  async function renderYear(year, revenue, seq) {
+    const on = finPlus();
+    ['yearCard', 'costCard'].forEach((id) => { $(id).hidden = !on; });
+    $('costForm').hidden = !on || !can('costs:write');
+    if (!on) return;
+    if (costs.year !== year) { await loadCosts(year); if (seq !== finSeq) return; }
+    const list = costs.list.filter((c) => c.date.startsWith(`${year}-`));
+    const perMonth = Array.from({ length: 12 }, (_, i) => list.filter((c) => Number(c.date.slice(5, 7)) === i + 1).reduce((t, c) => t + c.amount, 0));
+    const revTot = revenue.reduce((t, v) => t + (v || 0), 0), costTot = perMonth.reduce((t, v) => t + v, 0);
+    $('yearTitle').textContent = `Jaaroverzicht ${year}`;
+    $('yearTable').innerHTML = `<table class="fin-table"><tr><th>Maand</th><th class="num">Opbrengst</th><th class="num">Kosten</th><th class="num">Resultaat</th></tr>
+      ${perMonth.map((k, i) => `<tr><th>${esc(MONTHS_LONG[i])}</th><td class="num">${revenue[i] === null ? '–' : euro(revenue[i])}</td><td class="num">${k > 0.005 ? euro(k) : '–'}</td><td class="num">${revenue[i] === null && !(k > 0.005) ? '–' : euro((revenue[i] || 0) - k)}</td></tr>`).join('')}
+      <tr><th>Totaal ${year}</th><th class="num">${euro(revTot)}</th><th class="num">${euro(costTot)}</th><th class="num">${euro(revTot - costTot)}</th></tr></table>`;
+    const cats = Object.keys(COST_CAT).map((k) => [k, list.filter((c) => c.category === k).reduce((t, c) => t + c.amount, 0)]).filter(([, v]) => v > 0.005);
+    $('yearCats').innerHTML = cats.length ? `<h3 class="subhead">Kosten per soort</h3><table class="fin-table">${cats.map(([k, v]) => `<tr><th>${esc(COST_CAT[k])}</th><td class="num">${euro(v)}</td></tr>`).join('')}</table>` : '';
+    renderCosts(year, list);
+  }
+  function renderCosts(year, list) {
+    const edit = can('costs:write'), docOf = (id) => docs.find((d) => d.id === id);
+    $('costTitle').textContent = `Kosten ${year}`;
+    if (edit) {
+      const cat = $('costCat').value, doc = $('costDoc').value;
+      $('costCat').innerHTML = Object.entries(COST_CAT).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('');
+      if (cat) $('costCat').value = cat;
+      $('costDocBox').hidden = !hasModule('documenten');
+      $('costDoc').innerHTML = `<option value="">(geen)</option>${[...docs].sort((a, b) => (a.category === 'bon' ? 0 : 1) - (b.category === 'bon' ? 0 : 1) || a.title.localeCompare(b.title, 'nl')).map((d) => `<option value="${esc(d.id)}">${esc(d.title)}</option>`).join('')}`;
+      $('costDoc').value = docOf(doc) ? doc : '';
+      if (!$('costDate').value) $('costDate').value = String(year) === iso(new Date()).slice(0, 4) ? iso(new Date()) : `${year}-01-01`;
+    }
+    const sorted = [...list].sort((a, b) => b.date.localeCompare(a.date) || (b.at || '').localeCompare(a.at || ''));
+    $('costList').innerHTML = sorted.length ? sorted.map((c) => { const d = c.documentId && docOf(c.documentId); return `<div class="entry"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(c.description)} <span class="tag">${euro(c.amount)}</span></div>
+      <div class="meta">${nlDate(c.date)} · ${esc(COST_CAT[c.category] || c.category)}${c.documentId ? ` · ${d ? `bon: ${esc(d.title)}` : 'bon verwijderd'}` : ''}</div></div>
+      ${edit ? `<div class="act"><button class="link" type="button" data-costedit="${esc(c.id)}" title="Wijzigen">✎</button><button class="link" type="button" data-costdel="${esc(c.id)}" title="Verwijderen">✕</button></div>` : ''}</div>`; }).join('')
+      : `<div class="empty">Nog geen kosten in ${year}.</div>`;
+  }
+  function resetCostForm() {
+    costs.edit = null; $('costForm').reset();
+    $('costFormTitle').textContent = 'Kosten toevoegen'; $('costSave').textContent = 'Toevoegen'; $('costCancel').hidden = true;
+  }
+  $('costCancel').onclick = () => { resetCostForm(); $('costErr').textContent = ''; renderFin(); };
+  $('costForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault(); $('costOk').textContent = ''; $('costErr').textContent = '';
+    const body = { date: $('costDate').value, amount: $('costAmount').value.trim(), category: $('costCat').value, description: $('costDesc').value, documentId: $('costDoc').value || null };
+    try {
+      const keepDate = body.date;
+      if (costs.edit) await api('PUT', `costs/${costs.edit}`, body); else await api('POST', 'costs', body);
+      $('costOk').textContent = costs.edit ? 'Opgeslagen.' : `${body.description} is toegevoegd.`;
+      resetCostForm(); $('costDate').value = keepDate;
+      costs.year = null; await renderFin();
+    } catch (e) { if (!e.noAccess) $('costErr').textContent = e.message; }
+  });
+  $('costList').addEventListener('click', async (ev) => {
+    const d = ev.target.dataset, c = costs.list.find((x) => x.id === (d.costedit || d.costdel));
+    if (!c) return;
+    if (d.costedit) {
+      costs.edit = c.id;
+      $('costFormTitle').textContent = 'Kosten wijzigen'; $('costSave').textContent = 'Opslaan'; $('costCancel').hidden = false;
+      $('costDate').value = c.date; $('costAmount').value = String(c.amount.toFixed(2)).replace('.', ','); $('costCat').value = c.category;
+      $('costDesc').value = c.description; $('costDoc').value = c.documentId || '';
+      $('costOk').textContent = ''; $('costErr').textContent = '';
+      $('costForm').scrollIntoView({ block: 'nearest' });
+    } else if (d.costdel) {
+      if (!confirm(`"${c.description}" (${euro(c.amount)}) verwijderen?`)) return;
+      if (await guard(() => api('DELETE', `costs/${c.id}`).then(() => true))) { if (costs.edit === c.id) resetCostForm(); costs.year = null; await renderFin(); }
     }
   });
 
