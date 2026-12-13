@@ -2,7 +2,7 @@ const { app } = require('@azure/functions');
 const { authorizeMicrosoft, authorizeSession } = require('../auth');
 const { HttpError } = require('../errors');
 const { createRepo } = require('../repo');
-const handlers = { ...require('../handlers'), ...require('../admin-handlers'), ...require('../documents'), ...require('../costs') };
+const handlers = { ...require('../handlers'), ...require('../admin-handlers'), ...require('../documents'), ...require('../costs'), ...require('../bank') };
 const { ensureSeeded } = require('../organisations');
 
 let repo;
@@ -85,6 +85,14 @@ route('createRecurringCost', ['POST'], 'costs/recurring', handlers.createRecurri
 route('updateRecurringCost', ['PUT'], 'costs/recurring/{id}', handlers.updateRecurringCost);
 route('deleteRecurringCost', ['DELETE'], 'costs/recurring/{id}', handlers.deleteRecurringCost);
 route('listCosts', ['GET'], 'costs', handlers.listCosts);
+route('listBankAccounts', ['GET'], 'bank/accounts', handlers.listBankAccounts);
+route('createBankAccount', ['POST'], 'bank/accounts', handlers.createBankAccount);
+route('updateBankAccount', ['PUT'], 'bank/accounts/{id}', handlers.updateBankAccount);
+route('deleteBankAccount', ['DELETE'], 'bank/accounts/{id}', handlers.deleteBankAccount);
+route('importBank', ['POST'], 'bank/import', handlers.importBank);
+route('listBankTransactions', ['GET'], 'bank/transactions', handlers.listBankTransactions);
+route('updateBankTransaction', ['PUT'], 'bank/transactions/{id}', handlers.updateBankTransaction);
+route('deleteBankTransaction', ['DELETE'], 'bank/transactions/{id}', handlers.deleteBankTransaction);
 route('createCost', ['POST'], 'costs', handlers.createCost);
 route('updateCost', ['PUT'], 'costs/{id}', handlers.updateCost);
 route('deleteCost', ['DELETE'], 'costs/{id}', handlers.deleteCost);

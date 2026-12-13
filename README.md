@@ -50,6 +50,11 @@ De gegevens van een administratie (kinderen, contracten, uren en instellingen) s
 | PUT / DELETE | `/api/costs/{id}` | kostenpost wijzigen of verwijderen (beheerder) |
 | GET / POST | `/api/costs/recurring` | terugkerende kosten opvragen of toevoegen `{start, interval: maand\|kwartaal\|jaar, end?, amount, category, description}` (beheerder) |
 | PUT / DELETE | `/api/costs/recurring/{id}` | terugkerende kosten wijzigen of verwijderen (beheerder) |
+| GET / POST | `/api/bank/accounts` | bankrekeningen (met aantal regels) / rekening toevoegen `{name, iban?, kind: zakelijk\|gemengd}` (beheerder) |
+| PUT / DELETE | `/api/bank/accounts/{id}` | rekening wijzigen / verwijderen met al haar regels (beheerder) |
+| POST | `/api/bank/import` | afschrift importeren `{accountId, content}` (tekst van een CSV of CAMT.053), geeft `{added, skipped, from, to}` (beheerder) |
+| GET | `/api/bank/transactions?year=JJJJ` | bankregels (beheerder) |
+| PUT / DELETE | `/api/bank/transactions/{id}` | regel aan/uit, soort of kostenpost `{include?, category?, costId?}` / verwijderen (beheerder) |
 | POST | `/api/import/planning` | eenmalige import uit het Excel-planningsbestand (`{ file: <xlsx als base64>, apply? }`; alleen platformbeheerder die lid-beheerder is van de huidige organisatie; zonder `apply` alleen een voorbeeld) |
 | PUT | `/api/settings/care-types` | welke soorten opvang de gastouder doet (`{ careTypes: ['gastouder','bso'] }`; alleen soorten die een van haar bureaus aanbiedt; beheerder) |
 | PUT | `/api/settings/hours-login` | inloggegevens van de gastouder voor het urensysteem van een bureau (`{ agencyId, username, password? }`, zonder `password` blijft het opgeslagen wachtwoord staan; `{ agencyId, remove: true }` verwijdert; alleen bij een aangesloten bureau met urensysteem; beheerder). Het antwoord (en `GET settings`, veld `hoursLogins`) bevat alleen `agencyId`, `username`, `hasPassword`, `updatedAt`, `updatedBy`, nooit het wachtwoord |
@@ -261,8 +266,23 @@ Staat de module *Financieel plus* aan (Admin → Organisaties → *Modules en pr
 - **Terugkerende kosten:** kies bij *Herhalen* elke maand, elk kwartaal of elk jaar, met de datum van de eerste keer en optioneel een einddatum (*tot en met*). De app rekent de data zelf uit, op dezelfde dag (of de laatste dag van een kortere maand). Voorbije keren tellen mee als kosten, latere als verwachting. Er komen geen losse kostenposten bij, dus niets telt dubbel. Is een afspraak gestopt, zet dan een einddatum: verwijderen haalt de kosten ook uit voorbije jaren. Een terugkerende post blijft terugkerend en een eenmalige blijft eenmalig.
 - **Kosten:** de lijst van het gekozen jaar, met eerst *Terugkerend* (met het bedrag in dat jaar) en dan *Eenmalig* (nieuwste eerst), met ✎ (wijzigen) en ✕ (verwijderen).
 - **Rechten:** `costs:read` en `costs:write`, alleen voor de beheerder, plus `perm.requireModule(user, 'financieel')`. Staat de module uit, dan blijven de kosten bewaard maar zijn ze niet te zien (403).
-- **Opslag:** één rij per kostenpost in de instellingentabel (RowKey `cost:<id>`, terugkerend `rcost:<id>`), dus in de back-up, het herstel per administratie en de JSON-export (`costs`, `recurringCosts`).
-- **Later:** bankafschriften importeren.
+- **Opslag:** één rij per kostenpost in de instellingentabel (RowKey `cost:<id>`, terugkerend `rcost:<id>`, bankrekening `bank:<id>`, bankregel `btx:<id>`), dus in de back-up, het herstel per administratie en de JSON-export (`costs`, `recurringCosts`, `bankAccounts`, `bankTransactions`).
+- **Bankrekeningen:** voeg rekeningen toe met een naam, optioneel het IBAN, en de soort:
+  - *Zakelijk* betekent alleen voor de opvang: na het importeren telt elke regel mee.
+  - *Gemengd* betekent ook privé: na het importeren staat elke regel uit en zet je zelf aan wat bij de opvang hoort.
+  - Verwijderen haalt ook de geïmporteerde regels van die rekening weg; handmatige kosten blijven staan.
+- **Afschriften importeren** (`backend/src/bankparse.js`, `backend/src/bank.js`):
+  - Kies de rekening en een bestand: CSV of CAMT.053, hoogstens 5 MB en 5000 regels.
+  - De kolommen van een CSV worden herkend aan de kopregel. Dat werkt voor Knab, ING, Rabobank en dergelijke, met `;`, `,` of tab, en regels vóór de kopregel worden overgeslagen.
+  - Met een IBAN bij de rekening neemt de import alleen de regels van die rekening, en weigert hij een afschrift van een andere rekening.
+  - Elke regel krijgt een id uit rekening, datum, bedrag, tegenpartij, omschrijving en volgnummer. Hetzelfde afschrift nog eens importeren voegt dus niets dubbel toe; een verwijderde regel komt dan wel terug.
+- **Bankregels:** per jaar, met een filter op rekening, *Alleen afgeschreven* en *Alleen wat meetelt*. Per regel:
+  - **Telt mee** (aan/uit).
+  - **Soort kosten**, voor afgeschreven regels.
+  - **Kostenpost:** koppel de regel aan een handmatige kostenpost van dat jaar (posten met hetzelfde bedrag staan bovenaan). Dan telt alleen de kostenpost, die in de lijst *gekoppeld aan bank* krijgt; niet-gekoppelde posten heten *handmatig*. Een kostenpost hoort bij hoogstens één regel. Verwijder je de kostenpost, dan telt de regel weer zelf mee.
+  - **✕:** de regel verwijderen.
+- **In het jaaroverzicht** tellen afgeschreven regels die meetellen en niet gekoppeld zijn als kosten, met hun soort. Bijgeschreven regels (zoals de uitbetaling van het bureau) tellen niet mee, want de opbrengst komt uit de uren.
+- **Later:** bijgeschreven regels koppelen aan de uitbetalingen van het bureau, en PSD2 via een vergunde partij.
 
 ### Past het?
 Het tabblad **Past het?** (voor elke rol; er wordt niets opgeslagen) test of een extra kind of een ander rooster past:

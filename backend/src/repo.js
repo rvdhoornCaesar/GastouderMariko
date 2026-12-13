@@ -413,6 +413,51 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
       if (!/^[a-z0-9]{6,20}$/.test(id)) return;
       try { await (await table('settings')).deleteEntity(scope.id, `rcost:${id}`); } catch (e) { if (e.statusCode !== 404) throw e; }
     },
+    // Bankrekeningen en bankregels (module Financieel plus): rekening bank:<id>, regel btx:<id> (id = 16 hexadecimale tekens).
+    async listBankAccounts() {
+      const t = await table('settings');
+      const rows = own(await collect(t.listEntities({ queryOptions: { filter: `PartitionKey eq '${scope.id}' and RowKey ge 'bank:' and RowKey lt 'bank;'` } })));
+      return rows.map((r) => ({ id: r.rowKey.slice(5), ...JSON.parse(r.value) }));
+    },
+    async getBankAccount(id) {
+      if (!/^[a-z0-9]{6,20}$/.test(id)) return null;
+      try { return { id, ...JSON.parse((await (await table('settings')).getEntity(scope.id, `bank:${id}`)).value) }; } catch (e) { if (e.statusCode === 404) return null; throw e; }
+    },
+    async saveBankAccount(a) {
+      const { id, ...rest } = a;
+      if (!/^[a-z0-9]{6,20}$/.test(id)) throw new Error('Ongeldige rekening.');
+      await (await table('settings')).upsertEntity({ partitionKey: scope.id, rowKey: `bank:${id}`, value: JSON.stringify(rest) }, 'Replace');
+    },
+    async deleteBankAccount(id) {
+      if (!/^[a-z0-9]{6,20}$/.test(id)) return;
+      try { await (await table('settings')).deleteEntity(scope.id, `bank:${id}`); } catch (e) { if (e.statusCode !== 404) throw e; }
+    },
+    async listBankTx() {
+      const t = await table('settings');
+      const rows = own(await collect(t.listEntities({ queryOptions: { filter: `PartitionKey eq '${scope.id}' and RowKey ge 'btx:' and RowKey lt 'btx;'` } })));
+      return rows.map((r) => ({ id: r.rowKey.slice(4), ...JSON.parse(r.value) }));
+    },
+    async getBankTx(id) {
+      if (!/^[a-f0-9]{16}$/.test(id)) return null;
+      try { return { id, ...JSON.parse((await (await table('settings')).getEntity(scope.id, `btx:${id}`)).value) }; } catch (e) { if (e.statusCode === 404) return null; throw e; }
+    },
+    // In groepen van 100 (één batch per groep; alles staat in dezelfde partitie).
+    async saveBankTxs(list) {
+      const t = await table('settings');
+      for (let i = 0; i < list.length; i += 100) {
+        await t.submitTransaction(list.slice(i, i + 100).map(({ id, ...rest }) => {
+          if (!/^[a-f0-9]{16}$/.test(id)) throw new Error('Ongeldige bankregel.');
+          return ['upsert', { partitionKey: scope.id, rowKey: `btx:${id}`, value: JSON.stringify(rest) }, 'Replace'];
+        }));
+      }
+    },
+    async deleteBankTxs(ids) {
+      const t = await table('settings');
+      for (const id of ids) {
+        if (!/^[a-f0-9]{16}$/.test(id)) continue;
+        try { await t.deleteEntity(scope.id, `btx:${id}`); } catch (e) { if (e.statusCode !== 404) throw e; }
+      }
+    },
     // Documenten (module): gegevens in de instellingentabel, het bestand in Blob Storage.
     async listDocuments() {
       const t = await table('settings');
