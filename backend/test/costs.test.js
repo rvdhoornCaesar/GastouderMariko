@@ -1,0 +1,77 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const net = require('node:net');
+const { createRepo } = require('../src/repo');
+const c = require('../src/costs');
+
+// Module Financieel plus: kosten bijhouden, tegen een echte Azurite (Table).
+const PORT = 10126;
+const CONN = `DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:${PORT}/devstoreaccount1;`;
+let azurite, dir, base;
+const waitForPort = (port) => new Promise((resolve, reject) => {
+  const deadline = Date.now() + 20000;
+  (function try_() {
+    const s = net.connect(port, '127.0.0.1').once('connect', () => { s.destroy(); resolve(); })
+      .once('error', () => { s.destroy(); Date.now() > deadline ? reject(new Error('Azurite start niet')) : setTimeout(try_, 200); });
+  })();
+});
+test.before(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'azurite-cost-'));
+  azurite = spawn(process.execPath, [require.resolve('azurite/dist/src/table/main.js'), '--silent', '--location', dir, '--tablePort', String(PORT), '--skipApiVersionCheck'], { stdio: 'inherit' });
+  await waitForPort(PORT);
+  base = createRepo(CONN);
+});
+test.after(() => { azurite.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+const beheerder = (org, modules = ['financieel']) => ({ email: `beh@${org}.nl`, kind: 'local', role: 'beheerder', instanceId: org, modules });
+const gebruiker = (org, modules = ['financieel']) => ({ email: `geb@${org}.nl`, kind: 'local', role: 'gebruiker', instanceId: org, modules });
+const run = (fn, user, extra = {}) => fn({ user, repo: base.forInstance(user.instanceId), env: {}, params: {}, query: {}, ...extra });
+const add = (user, extra = {}) => run(c.createCost, user, { body: { date: '2026-03-14', amount: '12,50', category: 'speelgoed', description: 'Duplo', ...extra } });
+
+test('kosten toevoegen, per jaar opvragen, wijzigen en verwijderen; alleen met de module en als beheerder', async () => {
+  const u = beheerder('costa');
+  await assert.rejects(run(c.listCosts, beheerder('costa', [])), (e) => e.status === 403 && e.extra.code === 'module_off');
+  await assert.rejects(add(beheerder('costa', [])), { status: 403 });
+  await assert.rejects(run(c.listCosts, gebruiker('costa')), { status: 403 });
+  await assert.rejects(add(gebruiker('costa')), { status: 403 });
+  const a = (await add(u)).jsonBody;
+  assert.deepEqual([a.date, a.amount, a.category, a.description, a.documentId, a.by], ['2026-03-14', 12.5, 'speelgoed', 'Duplo', null, 'beh@costa.nl']);
+  const b = (await add(u, { date: '2026-01-02', amount: 99.999, category: 'verzekering', description: 'Aansprakelijkheid' })).jsonBody;
+  assert.equal(b.amount, 100);
+  await add(u, { date: '2025-12-31', description: 'Vorig jaar' });
+  const y = (await run(c.listCosts, u, { query: { year: '2026' } })).jsonBody;
+  assert.deepEqual(y.costs.map((x) => x.id), [b.id, a.id]);
+  assert.ok(y.categories.includes('eten'));
+  assert.equal((await run(c.listCosts, u)).jsonBody.costs.length, 3);
+  await assert.rejects(run(c.listCosts, u, { query: { year: '26' } }), { status: 400 });
+  // een andere administratie ziet niets
+  assert.deepEqual((await run(c.listCosts, beheerder('costb'))).jsonBody.costs, []);
+  await assert.rejects(run(c.updateCost, beheerder('costb'), { params: { id: a.id }, body: { date: '2026-03-14', amount: 1, category: 'eten', description: 'x' } }), { status: 404 });
+  // wijzigen, met een bon uit Documenten
+  await base.forInstance('costa').saveDocument({ id: 'bon0000001', title: 'Bon Duplo', category: 'bon' });
+  await assert.rejects(run(c.updateCost, u, { params: { id: a.id }, body: { ...a, documentId: 'bestaatniet1' } }), { status: 400 });
+  const upd = (await run(c.updateCost, u, { params: { id: a.id }, body: { date: '2026-03-15', amount: 15, category: 'eten', description: 'Fruit', documentId: 'bon0000001' } })).jsonBody;
+  assert.deepEqual([upd.date, upd.amount, upd.category, upd.description, upd.documentId, upd.by], ['2026-03-15', 15, 'eten', 'Fruit', 'bon0000001', 'beh@costa.nl']);
+  // verwijderen, ook twee keer
+  assert.equal((await run(c.deleteCost, u, { params: { id: a.id } })).status, 204);
+  assert.equal((await run(c.deleteCost, u, { params: { id: a.id } })).status, 204);
+  await assert.rejects(run(c.deleteCost, u, { params: { id: '../x' } }), { status: 404 });
+  assert.deepEqual((await run(c.listCosts, u, { query: { year: '2026' } })).jsonBody.costs.map((x) => x.id), [b.id]);
+});
+
+test('invoer controleren: datum, bedrag, soort en omschrijving', async () => {
+  const u = beheerder('costc');
+  await assert.rejects(add(u, { date: '14-03-2026' }), { status: 400 });
+  await assert.rejects(add(u, { amount: 0 }), { status: 400 });
+  await assert.rejects(add(u, { amount: '-5' }), { status: 400 });
+  await assert.rejects(add(u, { amount: 'veel' }), { status: 400 });
+  await assert.rejects(add(u, { amount: 100001 }), { status: 400 });
+  await assert.rejects(add(u, { category: 'btw' }), { status: 400 });
+  await assert.rejects(add(u, { description: '  ' }), { status: 400 });
+  await assert.rejects(add(u, { description: 'x'.repeat(201) }), { status: 400 });
+  assert.deepEqual((await run(c.listCosts, u)).jsonBody.costs, []);
+});

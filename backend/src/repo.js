@@ -375,6 +375,25 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
       counts.documents = files;
       return counts;
     },
+    // Kosten (module Financieel plus): één rij per kostenpost in de instellingentabel (RowKey cost:<id>).
+    async listCosts() {
+      const t = await table('settings');
+      const rows = own(await collect(t.listEntities({ queryOptions: { filter: `PartitionKey eq '${scope.id}' and RowKey ge 'cost:' and RowKey lt 'cost;'` } })));
+      return rows.map((r) => ({ id: r.rowKey.slice(5), ...JSON.parse(r.value) }));
+    },
+    async getCost(id) {
+      if (!/^[a-z0-9]{6,20}$/.test(id)) return null;
+      try { return { id, ...JSON.parse((await (await table('settings')).getEntity(scope.id, `cost:${id}`)).value) }; } catch (e) { if (e.statusCode === 404) return null; throw e; }
+    },
+    async saveCost(cost) {
+      const { id, ...rest } = cost;
+      if (!/^[a-z0-9]{6,20}$/.test(id)) throw new Error('Ongeldige kostenpost.');
+      await (await table('settings')).upsertEntity({ partitionKey: scope.id, rowKey: `cost:${id}`, value: JSON.stringify(rest) }, 'Replace');
+    },
+    async deleteCost(id) {
+      if (!/^[a-z0-9]{6,20}$/.test(id)) return;
+      try { await (await table('settings')).deleteEntity(scope.id, `cost:${id}`); } catch (e) { if (e.statusCode !== 404) throw e; }
+    },
     // Documenten (module): gegevens in de instellingentabel, het bestand in Blob Storage.
     async listDocuments() {
       const t = await table('settings');

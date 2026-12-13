@@ -45,6 +45,9 @@ De gegevens van een administratie (kinderen, contracten, uren en instellingen) s
 | PUT | `/api/documents/{id}` | gegevens wijzigen (beheerder): `{ title, category, childId?, expires?, note? }`; het bestand blijft hetzelfde |
 | DELETE | `/api/documents/{id}` | document en bestand verwijderen (beheerder) |
 | GET | `/api/documents/{id}/file` | bestand downloaden (iedereen), altijd als bijlage |
+| GET | `/api/costs?year=JJJJ` | kosten (module Financieel plus, beheerder), zonder jaar alles |
+| POST | `/api/costs` | kostenpost toevoegen `{date, amount, category, description, documentId?}` (beheerder) |
+| PUT / DELETE | `/api/costs/{id}` | kostenpost wijzigen of verwijderen (beheerder) |
 | POST | `/api/import/planning` | eenmalige import uit het Excel-planningsbestand (`{ file: <xlsx als base64>, apply? }`; alleen platformbeheerder die lid-beheerder is van de huidige organisatie; zonder `apply` alleen een voorbeeld) |
 | PUT | `/api/settings/care-types` | welke soorten opvang de gastouder doet (`{ careTypes: ['gastouder','bso'] }`; alleen soorten die een van haar bureaus aanbiedt; beheerder) |
 | PUT | `/api/settings/hours-login` | inloggegevens van de gastouder voor het urensysteem van een bureau (`{ agencyId, username, password? }`, zonder `password` blijft het opgeslagen wachtwoord staan; `{ agencyId, remove: true }` verwijdert; alleen bij een aangesloten bureau met urensysteem; beheerder). Het antwoord (en `GET settings`, veld `hoursLogins`) bevat alleen `agencyId`, `username`, `hasPassword`, `updatedAt`, `updatedBy`, nooit het wachtwoord |
@@ -226,7 +229,7 @@ Het tabblad **Kalender** toont de uren per kind in drie weergaven, met `‹ ›`
 ### Documenten (module)
 Het tabblad **Documenten** staat er alleen als de module *Documenten* aanstaat voor de organisatie (Admin → Organisaties → *Modules en prijs*). Hier bewaart de gastouder bestanden zoals de getekende risico-inventarisatie (RI), het pedagogisch beleids- of ontwikkelplan, het vluchtplan, betaalbewijzen van ouders, het VOG en het EHBO-certificaat. Logica in `backend/src/documents.js`. Documenten automatisch ophalen uit Portabase komt later.
 
-- **Uploaden (beheerder):** kies een bestand, een soort (*Risico-inventarisatie*, *Pedagogisch beleids- of ontwikkelplan*, *Vluchtplan*, *Betaalbewijs*, *VOG*, *EHBO-certificaat*, *Contract*, *Overig*) en een titel (wordt voorgevuld met de bestandsnaam). Optioneel kies je een kind, een vervaldatum en een notitie.
+- **Uploaden (beheerder):** kies een bestand, een soort (*Risico-inventarisatie*, *Pedagogisch beleids- of ontwikkelplan*, *Vluchtplan*, *Betaalbewijs*, *VOG*, *EHBO-certificaat*, *Contract*, *Bon of factuur (kosten)*, *Overig*) en een titel (wordt voorgevuld met de bestandsnaam). Optioneel kies je een kind, een vervaldatum en een notitie.
 - **Toegestane bestanden:** pdf, jpg, png, heic, doc(x), xls(x) en txt, hoogstens 10 MB. Bij pdf, png, jpg, docx en xlsx controleert de server ook de eerste bytes, zodat een bestand met een verkeerde extensie wordt geweigerd.
 - **Lijst:** per soort, met bestandsnaam, grootte, kind en datum. Iedereen in de organisatie kan downloaden; alleen de beheerder kan wijzigen (✎, alleen de gegevens, niet het bestand) en verwijderen (✕).
 - **Vervaldatum:** boven de lijst staat een melding bij documenten die verlopen zijn of binnen 60 dagen verlopen.
@@ -246,6 +249,17 @@ Het tabblad **Financieel** (voor elke rol, net als de bedragen in het Overzicht)
 2. **Grafiek met de opbrengst per maand**, met een schakelaar tussen *Kolommen* (per maand gestapeld: geschreven, vast, gepland) en *Lijn (cumulatief)*: maart is januari + februari + maart. In de lijn is het deel t/m de huidige maand doorgetrokken en het verwachte deel gestippeld. Beweeg over een maand (of kies hem met het toetsenbord) voor de bedragen; de tabel erboven bevat alle waarden. De keuze kolommen of lijn wordt in de browser onthouden.
 
 De begindatum en de vakantie van de gastouder gelden ook hier (er worden geen uren gepland op die dagen of ervoor).
+
+
+#### Kosten en jaaroverzicht (module Financieel plus)
+Staat de module *Financieel plus* aan (Admin → Organisaties → *Modules en prijs*), dan ziet de **beheerder** onder de grafiek nog drie kaarten. Logica in `backend/src/costs.js`.
+
+- **Jaaroverzicht:** per maand de opbrengst, de kosten en het resultaat, met de totalen voor het jaar en de kosten per soort. De opbrengst is het maandtotaal uit *Opbrengst per kind per maand* (geschreven, gepland en vast), alleen voor maanden tot en met de huidige maand. Het overzicht helpt bij de aangifte, maar is geen belastingadvies. Gastouders rekenen geen btw, dus er is geen btw-veld. Met *Afdrukken* gaat het mee op papier.
+- **Kosten toevoegen:** datum, bedrag (komma of punt), soort (*Speelgoed en materiaal*, *Eten en drinken*, *Uitjes*, *Inrichting en veiligheid*, *Opleiding en certificaten*, *Verzekeringen*, *Telefoon en internet*, *Vervoer*, *Overig*) en omschrijving. Staat ook de module Documenten aan, dan kies je optioneel een bon of factuur uit Documenten (soort *Bon of factuur (kosten)* staat bovenaan).
+- **Kosten:** de lijst van het gekozen jaar, nieuwste eerst, met ✎ (wijzigen) en ✕ (verwijderen).
+- **Rechten:** `costs:read` en `costs:write`, alleen voor de beheerder, plus `perm.requireModule(user, 'financieel')`. Staat de module uit, dan blijven de kosten bewaard maar zijn ze niet te zien (403).
+- **Opslag:** één rij per kostenpost in de instellingentabel (RowKey `cost:<id>`), dus in de back-up, het herstel per administratie en de JSON-export (`costs`).
+- **Later:** bankafschriften importeren.
 
 ### Past het?
 Het tabblad **Past het?** (voor elke rol; er wordt niets opgeslagen) test of een extra kind of een ander rooster past:
