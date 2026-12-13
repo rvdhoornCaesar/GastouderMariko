@@ -188,21 +188,24 @@ test('modules en prijzen: alleen platformbeheer, plan per organisatie, maandbedr
   await r.saveOrganisation({ ...(await r.getOrganisation(org)), needsAgency: false });
   const kid = async (n) => (await run(h.createChild, u, { body: { firstName: n, contracts: [{ start: '2027-01-01', end: '2027-12-31' }] } })).jsonBody;
   const k1 = await kid('Een'), k2 = await kid('Twee'); await kid('Drie');
+  // vaste uren per maand (mei t/m juni) telt ook als actief, zonder geschreven uren
+  await run(h.createChild, u, { body: { firstName: 'Vast', contracts: [{ start: '2027-05-01', end: '2027-06-30', monthlyHours: 20 }] } });
   await run(h.createEntry, u, { body: { date: '2027-05-04', contractId: k1.contracts[0].id, start: '08:00', end: '12:00' } });
   await run(h.createEntry, u, { body: { date: '2027-05-05', contractId: k1.contracts[0].id, start: '08:00', end: '12:00' } });
   await run(h.putZeroReg, u, { body: { childId: k2.id, month: '2027-05', zero: true } });
   const row = async (month) => (await run(a.billingOverview, platform, { query: { month } })).jsonBody.organisations.find((x) => x.id === org);
   let x = await row('2027-05');
-  assert.deepEqual([x.active, x.total, x.lines.length], [2, 2, 1]);   // alleen de basis: 2 kinderen × € 1
+  assert.deepEqual([x.active, x.total, x.lines.length], [3, 3, 1]);   // alleen de basis: 3 kinderen × € 1 (uren, 0-registratie, vaste uren)
+  assert.equal((await row('2027-07')).active, 0);   // na het contract met vaste uren telt het niet meer
   assert.equal(JSON.stringify(x).includes('Een'), false);   // geen namen van kinderen
   // modules aanzetten (documenten met proef t/m mei), en een eigen prijsafspraak
   await assert.rejects(run(a.putPlan, platform, { params: { id: org }, body: { modules: { iets: { on: true } } } }), { status: 400 });
   await assert.rejects(run(a.putPlan, platform, { params: { id: 'bestaatniet' }, body: {} }), { status: 404 });
   await run(a.putPlan, platform, { params: { id: org }, body: { modules: { documenten: { on: true, trialUntil: '2027-05' }, financieel: { on: true } }, pricing: { discountPct: 10 } } });
   x = await row('2027-05');
-  assert.deepEqual(x.lines.map((l) => [l.key, l.amount, l.trial]), [['basis', 2, false], ['documenten', 0, true], ['financieel', 1, false]]);
-  assert.deepEqual([x.subtotal, x.discount, x.total], [3, 0.3, 2.7]);
-  x = await row('2027-06');   // geen uren in juni: basis en financieel per kind € 0, documenten vast € 2,50 (proef voorbij)
+  assert.deepEqual(x.lines.map((l) => [l.key, l.amount, l.trial]), [['basis', 3, false], ['documenten', 0, true], ['financieel', 1.5, false]]);
+  assert.deepEqual([x.subtotal, x.discount, x.total], [4.5, 0.45, 4.05]);
+  x = await row('2027-07');   // niemand actief in juli: basis en financieel per kind € 0, documenten vast € 2,50 (proef voorbij)
   assert.deepEqual([x.active, x.total], [0, 2.25]);
   assert.deepEqual((await run(a.getPlan, platform, { params: { id: org } })).jsonBody.plan.pricing.discountPct, 10);
   // de modules staan in de context van een lid (voor de rechten), en requireModule gebruikt ze

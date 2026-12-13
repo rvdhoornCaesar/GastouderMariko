@@ -5,7 +5,8 @@ const { HttpError } = require('./errors');
 // - Basis: alles wat de app nu kan. Prijs standaard per actief kind per maand, met een maximum.
 // - Modules: extra functies die per organisatie aan of uit staan. Per module een eigen prijsmodel: een vast bedrag per maand, of per actief
 //   kind (met een optioneel maximum). Een module kan een proefperiode hebben (tot en met een maand); in die maanden kost hij niets.
-// - Actief kind in een maand: een kind met geschreven uren (vanaf de begindatum) of een 0-registratie in die maand.
+// - Actief kind in een maand: een kind met geschreven uren (vanaf de begindatum), een 0-registratie, of een contract met vaste uren per maand
+//   dat in die maand loopt.
 // - Per organisatie kan platformbeheer van de standaard afwijken: een eigen prijs voor de basis of een module, een korting in procenten op
 //   het totaal, en gratis tot en met een maand.
 //
@@ -110,13 +111,16 @@ function monthBill({ month, active, plan, defaults }) {
   return { month, active, lines, subtotal, discountPct: p.discountPct || 0, discount, free, freeUntil: p.freeUntil || null, total: free ? 0 : round2(subtotal - discount), note: p.note || '' };
 }
 
-// Actieve kinderen van een organisatie in een maand: geschreven uren (vanaf de begindatum) of een 0-registratie. Alleen het aantal.
+// Actieve kinderen van een organisatie in een maand: geschreven uren (vanaf de begindatum), een 0-registratie, of vaste uren per maand
+// (contract met begin en einde dat de maand raakt, zoals in het Overzicht; niet vóór de maand van de begindatum). Alleen het aantal.
 async function activeChildren(orgRepo, month) {
   const children = await orgRepo.listChildren();
   const owner = new Map(children.flatMap((c) => c.contracts.map((k) => [k.id, c.id])));
   const startDate = await orgRepo.getStartDate();
   const ids = new Set();
   for (const e of await orgRepo.listEntriesOfMonth(month)) if ((!startDate || e.date >= startDate) && owner.has(e.contractId)) ids.add(owner.get(e.contractId));
+  const fixed = (k) => Number(k.monthlyHours) > 0 && k.start && k.end && k.start.slice(0, 7) <= month && month <= k.end.slice(0, 7);
+  if (!(startDate && month < startDate.slice(0, 7))) for (const c of children) if (c.contracts.some(fixed)) ids.add(c.id);
   const known = new Set(children.map((c) => c.id));
   for (const z of await orgRepo.listZeroRegs()) if (z.month === month && known.has(z.childId)) ids.add(z.childId);
   return ids.size;
