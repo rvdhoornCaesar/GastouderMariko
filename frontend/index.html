@@ -490,11 +490,13 @@
         <div><label for="costAmount">Bedrag (€)</label><input type="text" inputmode="decimal" id="costAmount" placeholder="0,00" required></div>
         <div><label for="costCat">Soort</label><select id="costCat"></select></div>
         <div><label for="costDesc">Omschrijving</label><input type="text" id="costDesc" maxlength="200" required></div>
-        <div><label for="costRepeat">Herhalen</label><select id="costRepeat"><option value="">Niet, eenmalig</option><option value="maand">Elke maand</option><option value="kwartaal">Elk kwartaal</option><option value="jaar">Elk jaar</option></select></div>
+        <div><label for="costRepeat">Herhalen</label><select id="costRepeat"><option value="">Niet, eenmalig</option><option value="maand">Elke maand</option><option value="kwartaal">Elk kwartaal</option><option value="jaar">Elk jaar</option><option value="werkdag">Per gewerkte dag (zoals thuiswerk)</option></select></div>
         <div id="costEndBox" hidden><label for="costEnd">Tot en met (optioneel)</label><input type="date" id="costEnd"></div>
         <div id="costPctBox" hidden><label for="costPct">Zakelijk deel (%)</label><input type="text" inputmode="decimal" id="costPct" placeholder="100"></div>
         <div id="costPrivBox" hidden style="display:flex;align-items:end"><label style="display:flex;gap:6px;align-items:center;margin:0 0 8px;width:auto"><input type="checkbox" id="costPrivate"> Privé betaald (de opvang vergoedt het zakelijke deel)</label></div>
-        <div class="wide" id="costDocBox"><label for="costDoc">Bon of factuur uit Documenten (optioneel)</label><select id="costDoc"></select></div>
+        <div class="wide" id="costFileBox"><label for="costFile">Foto of pdf van de bon (optioneel)</label><input type="file" id="costFile" accept="image/*,application/pdf,.pdf,.heic"></div>
+        <div class="wide" id="costDocBox"><label for="costDoc">Of een bon of factuur die al in Documenten staat</label><select id="costDoc"></select></div>
+        <div class="wide hint" id="costForTx" hidden></div>
         <div class="wide" style="display:flex;gap:6px"><button class="btn" id="costSave">Toevoegen</button><button class="btn secondary" type="button" id="costCancel" hidden>Annuleren</button></div>
       </div>
       <div class="ok" id="costOk"></div><div class="err" id="costErr"></div>
@@ -3295,20 +3297,23 @@
     } catch (e) { if (!e.noAccess) $('docErr').textContent = e.message; }
     $('docSave').disabled = false;
   });
+  // Downloaden: als bestand opslaan (de server stuurt het altijd als bijlage).
+  async function downloadDoc(doc) {
+    busy(1);
+    try {
+      const r = await fetch(`${apiBase()}documents/${doc.id}/file`, { headers: reqHeaders() });
+      if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `Downloaden mislukt (${r.status}).`); }
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement('a'); a.href = url; a.download = doc.fileName; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e) { alert(e.message); } finally { busy(-1); }
+  }
   $('docList').addEventListener('click', async (ev) => {
     const d = ev.target.dataset;
     const doc = docs.find((x) => x.id === (d.docdl || d.docedit || d.docdel));
     if (!doc) return;
-    if (d.docdl) {   // downloaden: als bestand opslaan (de server stuurt het altijd als bijlage)
-      busy(1);
-      try {
-        const r = await fetch(`${apiBase()}documents/${doc.id}/file`, { headers: reqHeaders() });
-        if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `Downloaden mislukt (${r.status}).`); }
-        const url = URL.createObjectURL(await r.blob());
-        const a = document.createElement('a'); a.href = url; a.download = doc.fileName; document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 10000);
-      } catch (e) { alert(e.message); } finally { busy(-1); }
-    } else if (d.docedit) {
+    if (d.docdl) downloadDoc(doc);
+    else if (d.docedit) {
       docEdit = doc.id;
       $('docFormTitle').textContent = `Wijzigen: ${doc.fileName}`; $('docSave').textContent = 'Opslaan';
       $('docFileBox').hidden = true; $('docCancel').hidden = false;
@@ -3323,7 +3328,7 @@
   });
 
   // --- Module Financieel plus: kosten en jaaroverzicht (alleen de beheerder; zie backend/src/costs.js) ---
-  const COST_CAT = { speelgoed: 'Speelgoed en materiaal', eten: 'Eten en drinken', uitjes: 'Uitjes', inrichting: 'Inrichting en veiligheid', opleiding: 'Opleiding en certificaten', verzekering: 'Verzekeringen', communicatie: 'Telefoon en internet', vergoeding: 'Vergoeding privé-kosten (thuiswerk, telefoon, internet)', vervoer: 'Vervoer', overig: 'Overig' };
+  const COST_CAT = { speelgoed: 'Speelgoed en materiaal', eten: 'Eten en drinken', uitjes: 'Uitjes', inrichting: 'Inrichting en veiligheid', opleiding: 'Opleiding en certificaten', verzekering: 'Verzekeringen', communicatie: 'Telefoon en internet', vergoeding: 'Vergoeding privé-kosten (thuiswerk, telefoon, internet)', vervoer: 'Vervoer', cadeaus: 'Cadeautjes', bankkosten: 'Bankkosten', website: 'Website en software', overig: 'Overig' };
   const costs = { year: null, list: [], recurring: [], edit: null, accounts: [], txs: [], bankEdit: null };
   const finPlus = () => hasModule('financieel') && can('costs:read');
   async function loadCosts(year) {
@@ -3332,8 +3337,16 @@
     if (hasModule('documenten') && can('documents:read') && !docs.length) { const d = await guard(() => api('GET', 'documents')); if (d) docs = d.documents; }
   }
   // Data waarop terugkerende kosten vallen in een jaar: vanaf de begindatum elke 1, 3 of 12 maanden op dezelfde dag (of de laatste dag van een kortere maand), t/m de einddatum.
-  const REPEAT = { maand: 1, kwartaal: 3, jaar: 12 }, REPEAT_NL = { maand: 'per maand', kwartaal: 'per kwartaal', jaar: 'per jaar' };
+  const REPEAT = { maand: 1, kwartaal: 3, jaar: 12 }, REPEAT_NL = { maand: 'per maand', kwartaal: 'per kwartaal', jaar: 'per jaar', werkdag: 'per gewerkte dag' };
+  // Gewerkte dagen in een jaar: dagen met geschreven of geplande uren van een kind (alle soorten opvang; een doorbetaalde vakantie telt niet).
+  // Voor voorbije dagen zijn dat vooral de geschreven uren, voor latere dagen de planning (een verwachting). Zie renderYear.
+  function workDates(year) {
+    const out = new Set();
+    yearMonths(year).forEach((m) => monthPlan(m, { all: true }).days.forEach((items, date) => { if (items.some((it) => it.kind === 'written' || !it.holiday)) out.add(date); }));
+    return out;
+  }
   function occurrences(r, year) {
+    if (r.interval === 'werkdag') return costs.workYear === year ? [...costs.workDates].filter((d) => d >= r.start && (!r.end || d <= r.end)).sort() : [];
     const out = [], [y0, m0, d0] = r.start.split('-').map(Number), step = REPEAT[r.interval];
     for (let k = 0; ; k += step) {
       const y = y0 + Math.floor((m0 - 1 + k) / 12), m = ((m0 - 1 + k) % 12) + 1;
@@ -3351,6 +3364,7 @@
     $('costForm').hidden = !on || !can('costs:write');
     if (!on) return;
     if (costs.year !== year) { await loadCosts(year); if (seq !== finSeq) return; }
+    costs.workDates = workDates(year); costs.workYear = year;   // de maanden zijn al geladen (finData)
     const items = [...costs.list.filter((c) => c.date.startsWith(`${year}-`)).map((c) => ({ date: c.date, amount: c.amount, category: c.category })),
       ...costs.recurring.flatMap((r) => occurrences(r, year).map((date) => ({ date, amount: bizAmount(r), category: r.category }))),
       ...bankCosts(year).map((t) => ({ date: t.date, amount: -t.amount, category: t.category || 'overig' }))];
@@ -3370,9 +3384,9 @@
     const verg = vergRows(year, months);
     $('yearCats').innerHTML = (cats.length ? `<h3 class="subhead">Kosten per soort${anyFuture ? ' (met verwachting)' : ''}</h3><table class="fin-table">${cats.map(([k, v]) => `<tr><th>${esc(COST_CAT[k])}</th><td class="num">${euro(v)}</td></tr>`).join('')}</table>` : '')
       + (priv.length ? `<h3 class="subhead">Privé-opnames ${year}</h3><p class="hint" style="margin:0 0 4px">Geld dat naar privé is gegaan (bankregels met soort <em>Privé-opname</em>). Dit zijn geen kosten en het verandert het resultaat niet; het bedrag kan wel nodig zijn bij de aangifte.</p><table class="fin-table">${privM.map((v, i) => (v > 0.005 ? `<tr><th>${esc(MONTHS_LONG[i])}</th><td class="num">${euro(v)}</td></tr>` : '')).join('')}<tr><th>Totaal ${year}</th><th class="num">${euro(privAll)}</th></tr></table>` : '')
-      + (verg ? `<h3 class="subhead">Vergoeding privé-kosten ${year}</h3><p class="hint" style="margin:0 0 4px">Berekend: het zakelijke deel van de terugkerende kosten die <em>privé betaald</em> zijn. Overgemaakt: bankregels met soort <em>Vergoeding privé-kosten</em>, in de maand die in de omschrijving staat (anders de maand van de overboeking). In dit jaar tellen die overboekingen niet nog eens als kosten; de berekende vergoeding zit al in de kosten.</p>
-        <table class="fin-table"><tr><th>Maand</th><th class="num">Berekend</th><th class="num">Overgemaakt</th><th class="num">Verschil</th></tr>${verg.rows.map((x, i) => (x.calc > 0.005 || x.paid > 0.005 ? `<tr${future[i] ? ' class="future" title="Verwacht"' : ''}><th>${esc(MONTHS_LONG[i])}</th><td class="num">${euro(x.calc)}</td><td class="num">${x.paid > 0.005 ? euro(x.paid) : '–'}</td><td class="num">${future[i] && x.paid < 0.005 ? '' : Math.abs(x.paid - x.calc) < 0.005 ? '✓' : signed(x.paid - x.calc)}</td></tr>` : '')).join('')}
-        <tr><th>Totaal ${year}</th><th class="num">${euro(verg.calc)}</th><th class="num">${euro(verg.paid)}</th><th class="num">${Math.abs(verg.paid - verg.calc) < 0.005 ? '✓' : signed(verg.paid - verg.calc)}</th></tr></table>` : '');
+      + (verg ? `<h3 class="subhead">Vergoeding privé-kosten ${year}</h3><p class="hint" style="margin:0 0 4px">Berekend: het zakelijke deel van de terugkerende kosten die <em>privé betaald</em> zijn. Overgemaakt: bankregels met soort <em>Vergoeding privé-kosten</em>, in de maand die in de omschrijving staat (anders de maand van de overboeking). In dit jaar tellen die overboekingen niet nog eens als kosten; de berekende vergoeding zit al in de kosten.${verg.perDay ? ' Gewerkte dagen: dagen met geschreven uren (en voor latere dagen de geplande uren) van minstens één kind.' : ''}</p>
+        <table class="fin-table"><tr><th>Maand</th>${verg.perDay ? '<th class="num">Gewerkte dagen</th>' : ''}<th class="num">Berekend</th><th class="num">Overgemaakt</th><th class="num">Verschil</th></tr>${verg.rows.map((x, i) => (x.calc > 0.005 || x.paid > 0.005 ? `<tr${future[i] ? ' class="future" title="Verwacht"' : ''}><th>${esc(MONTHS_LONG[i])}</th>${verg.perDay ? `<td class="num">${x.days || '–'}</td>` : ''}<td class="num">${euro(x.calc)}</td><td class="num">${x.paid > 0.005 ? euro(x.paid) : '–'}</td><td class="num">${future[i] && x.paid < 0.005 ? '' : Math.abs(x.paid - x.calc) < 0.005 ? '✓' : signed(x.paid - x.calc)}</td></tr>` : '')).join('')}
+        <tr><th>Totaal ${year}</th>${verg.perDay ? `<th class="num">${verg.rows.reduce((x, r) => x + r.days, 0)}</th>` : ''}<th class="num">${euro(verg.calc)}</th><th class="num">${euro(verg.paid)}</th><th class="num">${Math.abs(verg.paid - verg.calc) < 0.005 ? '✓' : signed(verg.paid - verg.calc)}</th></tr></table>` : '');
     renderCosts(year, costs.list.filter((c) => c.date.startsWith(`${year}-`)));
     renderBank(year);
     await renderPay(year, seq);
@@ -3592,11 +3606,13 @@
     const posts = privPosts(year);
     if (!posts.length) return null;
     const paidTx = costs.txs.filter((t) => t.amount < 0 && t.category === 'vergoeding');
+    const wd = posts.filter((r) => r.interval === 'werkdag');
     const rows = months.map((m) => ({
+      days: wd.length ? new Set(wd.flatMap((r) => occurrences(r, year).filter((d) => d.startsWith(m)))).size : 0,
       calc: posts.reduce((x, r) => x + occurrences(r, year).filter((d) => d.startsWith(m)).length * bizAmount(r), 0),
       paid: paidTx.filter((t) => vergMonth(t) === m).reduce((x, t) => x - t.amount, 0),
     }));
-    return { rows, calc: rows.reduce((x, r) => x + r.calc, 0), paid: rows.reduce((x, r) => x + r.paid, 0) };
+    return { rows, perDay: wd.length > 0, calc: rows.reduce((x, r) => x + r.calc, 0), paid: rows.reduce((x, r) => x + r.paid, 0) };
   }
   // Bankregels die als kosten tellen: afgeschreven, aan, en niet gekoppeld aan een (nog bestaande) handmatige kostenpost.
   const bankCosts = (year) => { const verg = privPosts(year).length > 0; return costs.txs.filter((t) => t.date.startsWith(`${year}-`) && t.amount < 0 && t.include && t.category !== 'prive' && !(verg && t.category === 'vergoeding') && !(t.costId && costs.list.some((c) => c.id === t.costId))); };
@@ -3630,9 +3646,11 @@
         return `<tr${t.include || priv ? '' : ' class="off"'}><td>${priv ? '<span class="tag" title="Privé-opname: geen kosten, staat apart in het jaaroverzicht">privé</span>' : `<input type="checkbox" data-btxinc="${esc(t.id)}"${t.include ? ' checked' : ''}${dis} aria-label="Telt mee">`}</td><td style="white-space:nowrap">${nlDate(t.date)}</td>
         <td style="min-width:180px;overflow-wrap:anywhere"><strong>${esc(t.counterparty || '–')}</strong>${t.description ? `<small style="display:block;color:var(--muted)">${esc(t.description)}</small>` : ''}${costs.accounts.length > 1 ? `<small style="display:block;color:var(--muted)">${esc(accName(t.accountId))}</small>` : ''}</td>
         <td class="num" style="white-space:nowrap">${t.amount < 0 ? `− ${euro(-t.amount)}` : `+ ${euro(t.amount)}`}</td>
-        <td>${t.amount < 0 ? `<select data-btxcat="${esc(t.id)}"${dis || (linked ? ' disabled title="De soort komt van de gekoppelde kostenpost"' : '')}>${Object.entries(COST_CAT).map(([k, l]) => `<option value="${k}"${k === t.category ? ' selected' : ''}>${esc(l)}</option>`).join('')}<option value="prive"${t.category === 'prive' ? ' selected' : ''}>Privé-opname (geen kosten)</option></select>
+        <td>${t.amount < 0 ? `<select data-btxcat="${esc(t.id)}"${dis || (linked ? ' disabled title="De soort komt van de gekoppelde kostenpost"' : '')}>${Object.entries(COST_CAT).map(([k, l]) => `<option value="${k}"${k === (linked ? yearCosts.find((c) => c.id === t.costId).category : t.category) ? ' selected' : ''}>${esc(l)}</option>`).join('')}<option value="prive"${t.category === 'prive' ? ' selected' : ''}>Privé-opname (geen kosten)</option></select>
           <select data-btxlink="${esc(t.id)}"${dis} style="margin-top:4px"><option value="">Geen kostenpost</option>${cands.map((c) => `<option value="${esc(c.id)}"${c.id === t.costId ? ' selected' : ''}>${esc(`${nlDate(c.date)} ${c.description} (${euro(c.amount)})`)}</option>`).join('')}</select>` : '<small style="color:var(--muted)">bijgeschreven</small>'}</td>
-        <td>${edit ? `<button class="link" type="button" data-btxdel="${esc(t.id)}" title="Verwijderen">✕</button>` : ''}</td></tr>`;
+        <td style="white-space:nowrap">${(() => { const lc = linked && yearCosts.find((c) => c.id === t.costId), bd = lc && lc.documentId && docs.find((x) => x.id === lc.documentId);
+          return bd ? `<button class="link" type="button" data-btxbon="${esc(bd.id)}" title="Bon openen: ${esc(bd.title)}">🧾</button>`
+            : edit && t.amount < 0 && !priv && bonOk() ? `<button class="link" type="button" data-btxaddbon="${esc(t.id)}" title="Bon toevoegen">＋🧾</button>` : ''; })()}${edit ? `<button class="link" type="button" data-btxdel="${esc(t.id)}" title="Verwijderen">✕</button>` : ''}</td></tr>`;
       }).join('')}<tr><th colspan="3">Afgeschreven en telt mee (zonder privé)</th><th class="num">${euro(tot)}</th><th colspan="2"></th></tr></table>`;
   }
   ['btxFilterAcc', 'btxOnlyOut', 'btxOnlyOn'].forEach((id) => $(id).addEventListener('change', () => renderBank(fin.year)));
@@ -3645,7 +3663,7 @@
       if (file.size > 5 * 1024 * 1024) throw new Error('Het bestand is te groot (hoogstens 5 MB). Exporteer een kortere periode.');
       $('btxGo').disabled = true;
       const r = await api('POST', 'bank/import', { accountId: $('btxAcc').value, content: await file.text() });
-      $('btxOk').textContent = `${r.added} ${r.added === 1 ? 'regel' : 'regels'} toegevoegd${r.skipped ? `, ${r.skipped} ${r.skipped === 1 ? 'stond' : 'stonden'} er al` : ''} (${nlDate(r.from)} t/m ${nlDate(r.to)}).${costs.accounts.find((a) => a.id === $('btxAcc').value)?.kind === 'gemengd' && r.added ? ' Gemengde rekening: zet aan wat bij de opvang hoort.' : ''}`;
+      $('btxOk').textContent = `${r.added} ${r.added === 1 ? 'regel' : 'regels'} toegevoegd${r.skipped ? `, ${r.skipped} ${r.skipped === 1 ? 'stond' : 'stonden'} er al` : ''} (${nlDate(r.from)} t/m ${nlDate(r.to)}).${r.matched ? ` ${r.matched} ${r.matched === 1 ? 'regel is' : 'regels zijn'} vanzelf aan een bon gekoppeld.` : ''}${costs.accounts.find((a) => a.id === $('btxAcc').value)?.kind === 'gemengd' && r.added ? ' Gemengde rekening: zet aan wat bij de opvang hoort.' : ''}`;
       $('btxFile').value = '';
       if (r.from && r.from.slice(0, 4) !== String(fin.year) && r.to.slice(0, 4) !== String(fin.year)) fin.year = Number(r.to.slice(0, 4));
       await bankReload();
@@ -3661,6 +3679,9 @@
     await renderFin();
   });
   $('btxList').addEventListener('click', async (ev) => {
+    const bon = ev.target.dataset.btxbon, addBon = ev.target.dataset.btxaddbon;
+    if (bon) { const doc = docs.find((x) => x.id === bon); if (doc) downloadDoc(doc); return; }
+    if (addBon) { bonForTx(costs.txs.find((t) => t.id === addBon)); return; }
     const id = ev.target.dataset.btxdel;
     if (!id) return;
     if (await guard(() => api('DELETE', `bank/transactions/${id}`).then(() => true))) { costs.txs = costs.txs.filter((t) => t.id !== id); await renderFin(); }
@@ -3692,7 +3713,7 @@
       const cat = $('costCat').value, doc = $('costDoc').value;
       $('costCat').innerHTML = Object.entries(COST_CAT).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('');
       if (cat) $('costCat').value = cat;
-      $('costDocBox').hidden = !hasModule('documenten') || !!$('costRepeat').value;
+      $('costDocBox').hidden = !hasModule('documenten') || !!$('costRepeat').value; $('costFileBox').hidden = !bonOk() || !!$('costRepeat').value;
       $('costDoc').innerHTML = `<option value="">(geen)</option>${[...docs].sort((a, b) => (a.category === 'bon' ? 0 : 1) - (b.category === 'bon' ? 0 : 1) || a.title.localeCompare(b.title, 'nl')).map((d) => `<option value="${esc(d.id)}">${esc(d.title)}</option>`).join('')}`;
       $('costDoc').value = docOf(doc) ? doc : '';
       if (!$('costDate').value) $('costDate').value = String(year) === iso(new Date()).slice(0, 4) ? iso(new Date()) : `${year}-01-01`;
@@ -3700,21 +3721,41 @@
     const act = (kind, id) => (edit ? `<div class="act"><button class="link" type="button" data-${kind}edit="${esc(id)}" title="Wijzigen">✎</button><button class="link" type="button" data-${kind}del="${esc(id)}" title="Verwijderen">✕</button></div>` : '');
     const rec = costs.recurring.filter((r) => occurrences(r, year).length).sort((a, b) => a.description.localeCompare(b.description, 'nl'));
     const recHtml = rec.map((r) => { const n = occurrences(r, year).length, part = (r.pct ?? 100) < 100; return `<div class="entry"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(r.description)} <span class="tag">${part ? `${String(r.pct).replace('.', ',')}% van ` : ''}${euro(r.amount)} ${REPEAT_NL[r.interval]}</span>${r.private ? ' <span class="tag" title="Privé betaald; de opvang vergoedt het zakelijke deel">privé betaald</span>' : ''}</div>
-      <div class="meta">${esc(COST_CAT[r.category] || r.category)} · vanaf ${nlDate(r.start)}${r.end ? ` t/m ${nlDate(r.end)}` : ''} · in ${year} ${n}× ${part ? `${euro(bizAmount(r))} ` : ''}= ${euro(n * bizAmount(r))}</div></div>${act('rcost', r.id)}</div>`; }).join('');
+      <div class="meta">${esc(COST_CAT[r.category] || r.category)} · vanaf ${nlDate(r.start)}${r.end ? ` t/m ${nlDate(r.end)}` : ''} · in ${year} ${r.interval === 'werkdag' ? `${n} gewerkte ${n === 1 ? 'dag' : 'dagen'} (met planning) × ${euro(bizAmount(r))}` : `${n}× ${part ? `${euro(bizAmount(r))} ` : ''}`} = ${euro(n * bizAmount(r))}</div></div>${act('rcost', r.id)}</div>`; }).join('');
     const sorted = [...list].sort((a, b) => b.date.localeCompare(a.date) || (b.at || '').localeCompare(a.at || ''));
     const oneHtml = sorted.map((c) => { const d = c.documentId && docOf(c.documentId); return `<div class="entry"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(c.description)} <span class="tag">${euro(c.amount)}</span></div>
-      <div class="meta">${nlDate(c.date)} · ${esc(COST_CAT[c.category] || c.category)}${c.documentId ? ` · ${d ? `bon: ${esc(d.title)}` : 'bon verwijderd'}` : ''}${costs.txs.some((t) => t.costId === c.id) ? ' · <span class="tag">gekoppeld aan bank</span>' : ' · handmatig'}</div></div>${act('cost', c.id)}</div>`; }).join('');
+      <div class="meta">${nlDate(c.date)} · ${esc(COST_CAT[c.category] || c.category)}${c.documentId ? ` · ${d ? `<button class="link" type="button" data-costbon="${esc(d.id)}" title="Bon openen">🧾 ${esc(d.title)}</button>` : 'bon verwijderd'}` : ''}${costs.txs.some((t) => t.costId === c.id) ? ' · <span class="tag">gekoppeld aan bank</span>' : ' · handmatig'}</div></div>${act('cost', c.id)}</div>`; }).join('');
     $('costList').innerHTML = !rec.length && !sorted.length ? `<div class="empty">Nog geen kosten in ${year}.</div>`
       : `${rec.length ? `<h3 class="subhead">Terugkerend</h3>${recHtml}` : ''}${sorted.length ? `${rec.length ? '<h3 class="subhead">Eenmalig</h3>' : ''}${oneHtml}` : ''}`;
   }
   const syncRepeat = () => {
     const r = !!$('costRepeat').value;
     $('costEndBox').hidden = !r; $('costPctBox').hidden = !r; $('costPrivBox').hidden = !r; $('costDateLabel').textContent = r ? 'Eerste keer' : 'Datum';
-    $('costDocBox').hidden = !hasModule('documenten') || r;
+    $('costDocBox').hidden = !hasModule('documenten') || r; $('costFileBox').hidden = !bonOk() || r;
   };
+  // Bonnen (foto of pdf) gaan naar Documenten; daarvoor is die module nodig.
+  const bonOk = () => hasModule('documenten') && can('documents:write');
+  // Bon achteraf bij een bankregel: hetzelfde formulier, ingevuld met de bankregel. Bij opslaan wordt de nieuwe kostenpost aan de regel gekoppeld.
+  // Hoort de regel al bij een kostenpost, dan wijzig je die (en voeg je daar de bon aan toe).
+  function bonForTx(t) {
+    if (!t) return;
+    const c = t.costId && costs.list.find((x) => x.id === t.costId);
+    if (c) { $('costList').querySelector(`[data-costedit="${c.id}"]`)?.click(); costs.forTx = null; }
+    else {
+      resetCostForm(); costs.forTx = t.id;
+      $('costRepeat').value = ''; $('costRepeat').disabled = true; syncRepeat();
+      $('costDate').value = t.date; $('costAmount').value = (-t.amount).toFixed(2).replace('.', ',');
+      $('costCat').value = COST_CAT[t.category] ? t.category : 'overig'; $('costDesc').value = (t.counterparty || t.description || '').slice(0, 200);
+      $('costFormTitle').textContent = 'Bon toevoegen bij bankregel'; $('costSave').textContent = 'Opslaan en koppelen'; $('costCancel').hidden = false;
+    }
+    $('costForTx').hidden = !costs.forTx;
+    $('costForTx').textContent = costs.forTx ? `Bij de bankregel van ${nlDate(t.date)}: ${t.counterparty || t.description || ''} (${euro(-t.amount)}). Kies de foto of pdf van de bon.` : '';
+    $('costOk').textContent = ''; $('costErr').textContent = '';
+    $('costForm').scrollIntoView({ block: 'nearest' });
+  }
   $('costRepeat').addEventListener('change', syncRepeat);
   function resetCostForm() {
-    costs.edit = null; $('costRepeat').disabled = false; $('costRepeat').options[0].disabled = false; $('costForm').reset(); syncRepeat();
+    costs.edit = null; costs.forTx = null; $('costForTx').hidden = true; $('costRepeat').disabled = false; $('costRepeat').options[0].disabled = false; $('costForm').reset(); syncRepeat();
     $('costFormTitle').textContent = 'Kosten toevoegen'; $('costSave').textContent = 'Toevoegen'; $('costCancel').hidden = true;
   }
   $('costCancel').onclick = () => { resetCostForm(); $('costErr').textContent = ''; renderFin(); };
@@ -3727,14 +3768,25 @@
       if (repeat) {   // terugkerend: eerste keer, herhaling en einddatum
         const rb = { start: body.date, interval: repeat, end: $('costEnd').value || null, amount: body.amount, category: body.category, description: body.description, pct: $('costPct').value.trim() || 100, private: $('costPrivate').checked };
         if (costs.edit) await api('PUT', `costs/recurring/${costs.edit}`, rb); else await api('POST', 'costs/recurring', rb);
-      } else if (costs.edit) await api('PUT', `costs/${costs.edit}`, body); else await api('POST', 'costs', body);
-      $('costOk').textContent = costs.edit ? 'Opgeslagen.' : `${body.description} is toegevoegd.`;
+      } else {
+        const f = $('costFile').files[0];
+        if (f) {   // eerst de bon naar Documenten (soort Bon of factuur), dan de kostenpost met die bon
+          if (f.size > 10 * 1024 * 1024) throw new Error('De bon is te groot (hoogstens 10 MB).');
+          const name = /\.[a-z0-9]{2,5}$/i.test(f.name) ? f.name : `bon.${f.type === 'application/pdf' ? 'pdf' : f.type === 'image/png' ? 'png' : 'jpg'}`;
+          const doc = await api('POST', 'documents', { category: 'bon', title: `Bon ${body.description}`.slice(0, 120), note: `${nlDate(body.date)}, ${euro(Number(String(body.amount).replace(',', '.')) || 0)}`, fileName: name, file: await fileToBase64(f) });
+          docs = [...docs, doc]; body.documentId = doc.id;
+        }
+        const saved = costs.edit ? await api('PUT', `costs/${costs.edit}`, body) : await api('POST', 'costs', body);
+        if (costs.forTx && saved && saved.id) await api('PUT', `bank/transactions/${costs.forTx}`, { costId: saved.id });
+      }
+      $('costOk').textContent = costs.forTx ? 'Bon opgeslagen en aan de bankregel gekoppeld.' : costs.edit ? 'Opgeslagen.' : `${body.description} is toegevoegd.`;
       resetCostForm(); $('costDate').value = keepDate;
       costs.year = null; await renderFin();
     } catch (e) { if (!e.noAccess) $('costErr').textContent = e.message; }
   });
   $('costList').addEventListener('click', async (ev) => {
     const d = ev.target.dataset;
+    if (d.costbon) { const doc = docs.find((x) => x.id === d.costbon); if (doc) downloadDoc(doc); return; }
     const r = costs.recurring.find((x) => x.id === (d.rcostedit || d.rcostdel));
     if (r && d.rcostedit) {
       costs.edit = r.id;

@@ -7,7 +7,7 @@ const perm = require('./permissions');
 // gastouder. Elke kostenpost is één rij in de instellingentabel (RowKey cost:<id>), zodat back-up, herstel per administratie en export hem
 // meenemen. Optioneel hoort er een document (bon of factuur) uit de module Documenten bij.
 // vergoeding: vergoeding aan privé voor kosten van de opvang die privé zijn betaald (thuiswerk of werkruimte, telefoon, internet).
-const CATEGORIES = ['speelgoed', 'eten', 'uitjes', 'inrichting', 'opleiding', 'verzekering', 'communicatie', 'vergoeding', 'vervoer', 'overig'];
+const CATEGORIES = ['speelgoed', 'eten', 'uitjes', 'inrichting', 'opleiding', 'verzekering', 'communicatie', 'vergoeding', 'vervoer', 'cadeaus', 'bankkosten', 'website', 'overig'];
 const DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const ID = /^[a-z0-9]{6,20}$/;
 const bad = (msg) => new HttpError(400, msg);
@@ -70,7 +70,8 @@ async function deleteCost({ user, repo, params }) {
 // Terugkerende kosten (bijvoorbeeld een verzekering per jaar of internet per maand): één rij per afspraak (RowKey rcost:<id>), met een
 // begindatum, een herhaling en optioneel een einddatum. De app rekent de data zelf uit: voorbije keren tellen mee als kosten, latere als
 // verwacht (voorspelling in het jaaroverzicht). Er komen dus geen losse kostenposten bij; zo kan niets dubbel tellen.
-const INTERVALS = ['maand', 'kwartaal', 'jaar'];
+// 'werkdag': een bedrag per gewerkte dag (zoals een thuiswerkvergoeding); de app telt de dagen met opvang zelf (geschreven en geplande uren).
+const INTERVALS = ['maand', 'kwartaal', 'jaar', 'werkdag'];
 async function parseRecurring(body, repo) {
   const b = body || {};
   const { date, ...rest } = await parseCost({ ...b, date: b.start }, repo);
