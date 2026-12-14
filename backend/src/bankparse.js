@@ -51,7 +51,8 @@ function parseAmount(s) {
   const n = Number(t);
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
 }
-const isDebit = (v) => /^(d|db|debet|debit|af|dbit|-)$/i.test(String(v || '').trim());
+// Knab schrijft voluit 'Afschrijvingen' en 'Bijschrijvingen'; andere banken D/C, Af/Bij of Debet/Credit.
+const isDebit = (v) => /^(d|db|debet|debit|af|dbit|-|afschrijving(en)?)$/i.test(String(v || '').trim());
 
 function parseCsv(text) {
   const first = text.split(/\r?\n/).slice(0, 10).join('\n');

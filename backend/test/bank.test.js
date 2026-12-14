@@ -142,3 +142,33 @@ test('bijschrijvingen verdelen over kinderen en maanden, of overslaan', async ()
   assert.equal((await put({ allocations: [{ childId: 'kidb', month: '2026-03', amount: 10 }] })).jsonBody.ignore, false);
   await assert.rejects(run(b.updateBankTransaction, gebruiker('bankc'), { params: { id: pay.id }, body: { ignore: true } }), { status: 403 });
 });
+
+// Zoals de echte Knab-export (december 2026): CreditDebet voluit, bedragen zonder of met één decimaal, geen kolom Adres. Verzonnen gegevens.
+const KNAB2 = (lines) => `Rekeningnummer;Transactiedatum;Valutacode;CreditDebet;Bedrag;Tegenrekeningnummer;Tegenrekeninghouder;Valutadatum;Betaalwijze;Omschrijving;Type betaling;Machtigingsnummer;Incassant ID;Referentie;Boekdatum
+${lines.join('\n')}
+`;
+test('echte Knab-export: Afschrijvingen en Bijschrijvingen; leren van eerdere regels en eigen rekeningen', async () => {
+  const csv = KNAB2([
+    'NL00KNAB0000000011;21-10-2026;EUR;Afschrijvingen;27,99; ;Winkel 105;21-10-2026;Betaalautomaat;Plaats 21-10-2026 16:53 Pas: 0000;;;;REF1;21-10-2026',
+    'NL00KNAB0000000011;16-10-2026;EUR;Afschrijvingen;349,3;NL00BANK0000000012;Gezamenlijke rekening;16-10-2026;Overboeking;september 2026;;;;REF2;16-10-2026',
+    'NL00KNAB0000000011;16-10-2026;EUR;Afschrijvingen;100;NL00KNAB0000000013;Spaarrekening;16-10-2026;Overboeking;reservering;;;;REF3;16-10-2026',
+    'NL00KNAB0000000011;13-10-2026;EUR;Afschrijvingen;15,98;NL00BANK0000000014;Webwinkel;14-10-2026;iDEAL;Webwinkel 123;;;;REF4;13-10-2026',
+    'NL00KNAB0000000011;05-10-2026;EUR;Bijschrijvingen;501,35;NL00BANK0000000015;Gastouderbureau Test;05-10-2026;Ontvangen betaling;B26.00089 sep 2026/APPEL, 20261005;;;;REF5;05-10-2026']);
+  assert.deepEqual(parseStatement(csv).map((r) => [r.date, r.amount, r.counterIban]), [['2026-10-21', -27.99, ''], ['2026-10-16', -349.3, 'NL00BANK0000000012'], ['2026-10-16', -100, 'NL00KNAB0000000013'], ['2026-10-13', -15.98, 'NL00BANK0000000014'], ['2026-10-05', 501.35, 'NL00BANK0000000015']]);
+  const u = beheerder('bankk');
+  const acc = (await run(b.createBankAccount, u, { body: { name: 'Knab', kind: 'zakelijk', iban: 'NL00KNAB0000000011' } })).jsonBody;
+  await run(b.createBankAccount, u, { body: { name: 'Spaar', kind: 'zakelijk', iban: 'NL00KNAB0000000013' } });
+  assert.equal((await run(b.importBank, u, { body: { accountId: acc.id, content: csv } })).jsonBody.added, 5);
+  let txs = (await run(b.listBankTransactions, u, { query: {} })).jsonBody.transactions;
+  const by = (party, list = txs) => list.find((t) => t.counterparty === party);
+  assert.equal(by('Spaarrekening').include, false);   // naar een eigen rekening: geen kosten
+  assert.equal(by('Gezamenlijke rekening').include, true);
+  // De gebruiker zet de privé-overboeking uit en kiest een soort bij de webwinkel; de volgende maand gaat dat vanzelf.
+  await run(b.updateBankTransaction, u, { params: { id: by('Gezamenlijke rekening').id }, body: { include: false } });
+  await run(b.updateBankTransaction, u, { params: { id: by('Webwinkel').id }, body: { category: 'speelgoed' } });
+  await run(b.importBank, u, { body: { accountId: acc.id, content: KNAB2([
+    'NL00KNAB0000000011;16-11-2026;EUR;Afschrijvingen;500;NL00BANK0000000012;Gezamenlijke rekening;16-11-2026;Overboeking;oktober 2026;;;;REF6;16-11-2026',
+    'NL00KNAB0000000011;17-11-2026;EUR;Afschrijvingen;9,99;NL00BANK0000000014;Webwinkel;17-11-2026;iDEAL;Webwinkel 456;;;;REF7;17-11-2026']) } });
+  txs = (await run(b.listBankTransactions, u, { query: { year: '2026' } })).jsonBody.transactions.filter((t) => t.date.startsWith('2026-11'));
+  assert.deepEqual([by('Gezamenlijke rekening', txs).include, by('Webwinkel', txs).include, by('Webwinkel', txs).category], [false, true, 'speelgoed']);
+});

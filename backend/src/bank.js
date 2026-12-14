@@ -79,15 +79,32 @@ async function importBank({ user, repo, body, now = new Date() }) {
     rows = mine;
   }
   if (rows.length > MAX_ROWS) throw bad(`Te veel regels (${rows.length}; hoogstens ${MAX_ROWS}). Exporteer een kortere periode.`);
-  const existing = new Set((await repo.listBankTx()).map((t) => t.id));
+  const all = await repo.listBankTx();
+  const existing = new Set(all.map((t) => t.id));
+  // Leren van eerdere afschrijvingen met dezelfde tegenrekening (of zonder IBAN dezelfde naam): telt mee aan/uit en de soort kosten van
+  // de laatste zo'n regel. Zo hoeft een overboeking naar de eigen privérekening maar één keer uit gezet te worden. Overboekingen naar een
+  // eigen rekening die in de app staat, tellen nooit mee (geen kosten).
+  const ownIbans = new Set((await repo.listBankAccounts()).map((a) => String(a.iban || '').toUpperCase()).filter(Boolean));
+  const partyKey = (t) => (t.counterIban ? `iban:${String(t.counterIban).toUpperCase().replace(/\s+/g, '')}` : t.counterparty ? `naam:${String(t.counterparty).toLowerCase().trim()}` : null);
+  const learned = new Map();
+  for (const t of [...all].filter((x) => x.amount < 0).sort((x, y) => x.date.localeCompare(y.date) || String(x.at).localeCompare(String(y.at)))) {
+    const k = partyKey(t);
+    if (k) learned.set(k, { include: t.include, category: t.category });
+  }
   const seen = new Map(), add = [];
   for (const r of rows) {
     const key = [account.id, r.date, r.amount.toFixed(2), r.counterparty, r.description].join('|');
     const n = (seen.get(key) || 0) + 1; seen.set(key, n);
     const id = crypto.createHash('sha256').update(`${key}|${n}`).digest('hex').slice(0, 16);
     if (existing.has(id)) continue;
-    add.push({ id, accountId: account.id, date: r.date, amount: r.amount, counterparty: r.counterparty, counterIban: r.counterIban || null, description: r.description,
-      include: account.kind === 'zakelijk', category: r.amount < 0 ? 'overig' : null, costId: null, at: now.toISOString() });
+    const tx = { id, accountId: account.id, date: r.date, amount: r.amount, counterparty: r.counterparty, counterIban: r.counterIban || null, description: r.description,
+      include: account.kind === 'zakelijk', category: r.amount < 0 ? 'overig' : null, costId: null, at: now.toISOString() };
+    if (r.amount < 0) {
+      const l = learned.get(partyKey(tx));
+      if (l) { tx.include = !!l.include; if (l.category) tx.category = l.category; }
+      if (tx.counterIban && ownIbans.has(String(tx.counterIban).toUpperCase().replace(/\s+/g, ''))) tx.include = false;
+    }
+    add.push(tx);
   }
   await repo.saveBankTxs(add);
   const dates = rows.map((r) => r.date).sort();

@@ -509,7 +509,7 @@
         <div class="wide"><button class="btn" type="button" id="btxGo">Importeren</button></div>
       </div>
       <div class="ok" id="btxOk"></div><div class="err" id="btxErr"></div>
-      <p class="hint">Afgeschreven regels die meetellen, tellen in het jaaroverzicht als kosten. Hoort een regel bij een kostenpost die je al hebt ingevoerd, koppel hem dan: dan telt alleen die kostenpost. Bijgeschreven regels staan erbij, maar de opbrengst komt uit de uren. Hetzelfde afschrift nog eens importeren voegt niets dubbel toe; een verwijderde regel komt dan wel terug.</p>
+      <p class="hint">Afgeschreven regels die meetellen, tellen in het jaaroverzicht als kosten. Hoort een regel bij een kostenpost die je al hebt ingevoerd, koppel hem dan: dan telt alleen die kostenpost. Bijgeschreven regels staan erbij, maar de opbrengst komt uit de uren. <strong>Privé-opnames</strong> (overboekingen naar je eigen privé- of spaarrekening) zijn geen kosten: zet ze uit. De app onthoudt dat per tegenrekening, net als de soort kosten, en doet het bij de volgende import vanzelf; overboekingen naar een rekening die hieronder staat, tellen nooit mee. Bij Knab: exporteer via internetbankieren in de browser als CSV (een pdf-afschrift kan de app niet lezen). Hetzelfde afschrift nog eens importeren voegt niets dubbel toe; een verwijderde regel komt dan wel terug.</p>
       <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:6px 0">
         <select id="btxFilterAcc" style="max-width:220px"></select>
         <label style="display:flex;gap:6px;align-items:center;margin:0;width:auto;white-space:nowrap"><input type="checkbox" id="btxOnlyOut" checked> Alleen afgeschreven</label>
