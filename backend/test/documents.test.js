@@ -83,6 +83,11 @@ test('invoer controleren: soort, titel, soort bestand, inhoud en grootte', async
   const p = (await up(u, { fileName: 'map/foto "vluchtplan".PNG', category: 'vluchtplan', title: 'Vluchtplan', file: png.toString('base64') })).jsonBody;
   assert.deepEqual([p.fileName, p.contentType], ['map_foto _vluchtplan_.PNG', 'image/png']);
   assert.equal((await run(d.listDocuments, u)).jsonBody.documents.length, 1);
+  // bon: de datum van de aankoop als periode (jaarmap en volgorde); blijft staan bij wijzigen zonder periode
+  await assert.rejects(up(u, { period: '03-11-2026' }), { status: 400 });
+  const bon = (await up(u, { fileName: 'bon.png', category: 'bon', title: '2026-11-03 Winkel € 23,50', period: '2026-11-03', file: png.toString('base64') })).jsonBody;
+  assert.equal(bon.period, '2026-11-03');
+  assert.equal((await run(d.updateDocument, u, { params: { id: bon.id }, body: { category: 'bon', title: 'Andere titel' } })).jsonBody.period, '2026-11-03');
 });
 
 test('administraties zijn gescheiden: een andere organisatie ziet of opent de documenten niet', async () => {

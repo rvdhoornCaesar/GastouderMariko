@@ -3203,7 +3203,7 @@
     $('docList').innerHTML = !docs.length ? '<div class="empty">Nog geen documenten.</div>' : !groups.length ? '<div class="empty">Geen documenten gevonden.</div>'
       : groups.map(([k, l]) => {
         const years = [...new Set(l.map(yearOf))].sort().reverse();
-        const body = l.length > 10 && years.length > 1 && !q
+        const body = ((l.length > 10 && years.length > 1) || k === 'bon') && !q   // bonnen altijd per jaar (van de aankoop)
           ? years.map((y, yi) => { const ly = l.filter((d) => yearOf(d) === y); return `<details class="docfolder sub"${yi === 0 ? ' open' : ''}><summary>${esc(y || 'Zonder jaar')} <small>(${ly.length})</small></summary>${sorted(ly).map(item).join('')}</details>`; }).join('')
           : sorted(l).map(item).join('');
         return `<details class="docfolder" data-cat="${k}"${open || docOpen.has(k) ? ' open' : ''}><summary>📁 ${esc(DOC_CAT[k])} <small>(${l.length})</small></summary>${body}</details>`;
@@ -3853,8 +3853,13 @@
         const f = $('costFile').files[0];
         if (f) {   // eerst de bon naar Documenten (soort Bon of factuur), dan de kostenpost met die bon
           if (f.size > 10 * 1024 * 1024) throw new Error('De bon is te groot (hoogstens 10 MB).');
-          const name = /\.[a-z0-9]{2,5}$/i.test(f.name) ? f.name : `bon.${f.type === 'application/pdf' ? 'pdf' : f.type === 'image/png' ? 'png' : 'jpg'}`;
-          const doc = await api('POST', 'documents', { category: 'bon', title: `Bon ${body.description}`.slice(0, 120), note: `${nlDate(body.date)}, ${euro(Number(String(body.amount).replace(',', '.')) || 0)}`, fileName: name, file: await fileToBase64(f) });
+          // Herkenbaar en terug te vinden bij de bankregel: datum van de aankoop, omschrijving (bij een bon achteraf de tegenpartij) en bedrag,
+          // in de titel en in de bestandsnaam; de datum is ook de periode (jaarmap in Documenten).
+          const ext = (/\.([a-z0-9]{2,5})$/i.exec(f.name) || [])[1] || (f.type === 'application/pdf' ? 'pdf' : f.type === 'image/png' ? 'png' : 'jpg');
+          const amt = euro(Number(String(body.amount).replace(',', '.')) || 0);
+          const title = `${body.date} ${body.description} ${amt}`.slice(0, 120);
+          const fileName = `bon ${body.date} ${body.description.replace(/[^\p{L}\p{N} .,&-]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60)} ${amt.replace(/[^\d,]/g, '')}.${ext.toLowerCase()}`;
+          const doc = await api('POST', 'documents', { category: 'bon', title, period: body.date, note: `Kosten: ${COST_CAT[body.category] || body.category}${costs.forTx ? ', bij een bankregel' : ''}`, fileName, file: await fileToBase64(f) });
           docs = [...docs, doc]; body.documentId = doc.id;
         }
         const saved = costs.edit ? await api('PUT', `costs/${costs.edit}`, body) : await api('POST', 'costs', body);

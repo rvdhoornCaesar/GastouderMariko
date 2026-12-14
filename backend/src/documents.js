@@ -42,7 +42,9 @@ async function parseMeta(body, repo) {
   if (childId !== null) {
     if (typeof childId !== 'string' || !ID.test(childId) || !(await repo.getChild(childId))) throw bad('Kies een kind uit de lijst.');
   }
-  return { title, category: b.category, childId, expires, note };
+  // period: de datum of maand waar het document over gaat (bij een bon de datum van de aankoop); bepaalt de jaarmap en de volgorde.
+  if (b.period !== undefined && b.period !== null && b.period !== '' && (typeof b.period !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?$/.test(b.period))) throw bad('Geef de periode op als JJJJ-MM of JJJJ-MM-DD.');
+  return { title, category: b.category, childId, expires, note, ...(b.period ? { period: b.period } : {}) };
 }
 
 const guard = (user, write) => {
