@@ -119,13 +119,32 @@ async function openSession({ baseUrl, username, password, fetchImpl = fetch }) {
   }
   // Een bestand downloaden (alleen /menu/overzicht/download, zoals de downloadknop bij Uitbetalingen). Geeft de bytes en het type.
   // Ook de downloads van /downloads (jaaroverzichten, kwalificaties, algemene documenten en formulieren).
-  async function getFile(path) {
+  // Doorverwijzingen (bijvoorbeeld naar een opslagadres voor het bestand) worden gevolgd, hoogstens 3: op hetzelfde adres met de sessie,
+  // naar een ander https-adres zonder cookies. Een jaaroverzicht wordt soms pas bij het opvragen gemaakt: daarom een eigen wachttijd.
+  async function getFile(path, { timeoutMs = TIMEOUT_MS } = {}) {
     const u = sameOrigin(path);
     if (!u || !DOWNLOAD_PATH.test(u.pathname)) throw new PortabaseError('unexpected', 'Onverwacht downloadadres in Portabase.');
-    const r = await go(u.href, { headers: { accept: 'application/pdf,*/*' } });
-    if (r.status >= 300 && r.status < 400) throw new PortabaseError('unexpected', 'Portabase stuurde de download door naar een andere pagina (sessie verlopen?).');
-    if (r.status !== 200) throw new PortabaseError('unexpected', `Portabase gaf status ${r.status} voor een download.`);
-    return { buf: Buffer.from(await r.arrayBuffer()), contentType: r.headers.get('content-type') || '', fileName: fileNameOf(r.headers.get('content-disposition')) };
+    let url = u, r;
+    for (let hop = 0; ; hop++) {
+      const own = url.origin === base.origin;
+      const init = { headers: { accept: 'application/pdf,*/*' }, signal: AbortSignal.timeout(timeoutMs) };
+      if (own) { try { r = await go(url.href, init); } catch (e) { if (e instanceof PortabaseError && e.code === 'unreachable') throw new PortabaseError('unreachable', 'het downloaden duurde te lang of Portabase was niet bereikbaar'); throw e; } }
+      else {
+        try { r = await fetchImpl(url.href, { redirect: 'manual', ...init, headers: { 'user-agent': UA, accept: 'application/pdf,*/*' } }); }
+        catch (e) { throw new PortabaseError('unreachable', e && e.name === 'TimeoutError' ? 'het downloaden duurde te lang' : 'de download was niet bereikbaar'); }
+      }
+      if (r.status < 300 || r.status >= 400) break;
+      let next;
+      try { next = new URL(r.headers.get('location') || '', url); } catch { next = null; }
+      if (!next || next.protocol !== 'https:') throw new PortabaseError('unexpected', 'Portabase stuurde de download door naar een onverwacht adres.');
+      if (next.origin === base.origin && next.pathname.replace(/\/+$/, '') === '/login') throw new PortabaseError('unexpected', 'de sessie bij Portabase is verlopen');
+      if (hop >= 3) throw new PortabaseError('unexpected', 'te veel doorverwijzingen');
+      url = next;
+    }
+    if (r.status !== 200) throw new PortabaseError('unexpected', `Portabase gaf status ${r.status}`);
+    let buf;
+    try { buf = Buffer.from(await r.arrayBuffer()); } catch { throw new PortabaseError('unreachable', 'het downloaden duurde te lang'); }
+    return { buf, contentType: r.headers.get('content-type') || '', fileName: fileNameOf(r.headers.get('content-disposition')) };
   }
   return { landing: to.pathname, get, send, submitRegistration, getFile };
 }

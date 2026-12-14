@@ -193,7 +193,7 @@ test('downloads ophalen naar Documenten: mappen, vervaldatum, nieuwe versies, ni
   await assert.rejects(imp({ user: { ...user, role: 'gebruiker' } }), (e) => e.status === 403);
 
   let r = (await imp()).jsonBody;
-  assert.deepEqual(r, { found: 9, added: 8, updated: 0, notFile: 1, left: 0 });
+  assert.deepEqual(r, { found: 9, added: 8, updated: 0, notFile: 1, left: 0, failed: [{ title: 'Jaaroverzicht 2026 (factuurstelsel)', message: 'geen bestand maar een webpagina' }] });
   const docs = await repo.listDocuments();
   const by = (t) => docs.find((d) => d.title === t);
   assert.deepEqual([by('Jaaroverzicht 2026 (kasstelsel)').category, by('Jaaroverzicht 2026 (kasstelsel)').period], ['jaaroverzicht', '2026-12']);
@@ -263,4 +263,59 @@ test('automatisch controleren: hoogstens eens per 6 uur, nieuwe documenten gemar
   await assert.rejects(d.markDocumentsSeen({ user: { ...user, modules: [] }, repo, body: { all: true } }), { status: 403 });
   await d.markDocumentsSeen({ user: { ...user, role: 'gebruiker' }, repo, body: { ids: [fresh[0].id] } });
   assert.equal((await repo.listDocuments()).filter((x) => x.unseen).length, 0);
+});
+
+test('downloads: doorverwijzing gevolgd (ander adres zonder cookies), mislukte downloads gemeld en opnieuw geprobeerd', async () => {
+  const org = 'pdld', agencyId = 'd1b2c3d4e5f6';
+  const user = { email: `beh@${org}.nl`, kind: 'local', role: 'beheerder', instanceId: org, modules: ['documenten'] };
+  const repo = base.forInstance(org);
+  const env = { TOTP_KEY: 'testsleutel-testsleutel-testsleutel-1234' };
+  await base.saveAgency({ id: agencyId, name: 'Bureau Vier', active: true, types: ['gastouder'], hoursSystem: 'portabase', hoursUrl: ORIGIN });
+  await repo.setAgencyLinks([{ agencyId, from: null, to: null }]);
+  await h.putHoursLogin({ user, repo, env, body: { agencyId, username: 'gastouder', password: 'pw' } });
+  let slow = true;
+  const cookiesTo = [];
+  const fake = async (url, init = {}) => {
+    const u = new URL(url), method = init.method || 'GET';
+    const resp = (status, body, headers = {}) => new Response(body, { status, headers: new Headers({ 'set-cookie': '__Host-portabase_session=s1; path=/', ...headers }) });
+    if (u.origin === 'https://opslag.voorbeeld.nl') { cookiesTo.push((init.headers || {}).cookie || ''); return new Response(`%PDF-1.4 ${u.pathname}`, { status: 200, headers: { 'content-type': 'application/pdf' } }); }
+    if (u.pathname === '/login' && method === 'GET') return resp(200, '<form name="login"><input type="hidden" name="_token" value="t1"><input name="password"></form>');
+    if (u.pathname === '/login') return resp(302, '', { location: `${u.origin}/start` });
+    if (u.pathname === '/start') return resp(200, 'Welkom');
+    if (u.pathname === '/downloads') return resp(200, downloadsPage());
+    if (u.pathname === '/downloads/jaaroverzicht/fiscaal/2026') return resp(302, '', { location: 'https://opslag.voorbeeld.nl/bestanden/jo-2026.pdf?sig=x' });
+    if (u.pathname === '/downloads/jaaroverzicht/regulier/2026') {
+      if (slow) { await new Promise((res, rej) => init.signal.addEventListener('abort', () => rej(Object.assign(new Error('timeout'), { name: 'TimeoutError' })))); }
+      return resp(200, '%PDF-1.4 regulier', { 'content-type': 'application/pdf' });
+    }
+    if (u.pathname === '/downloads/15') return resp(302, '', { location: `${ORIGIN}/login` });
+    return resp(200, `%PDF-1.4 ${u.pathname}`, { 'content-type': 'application/pdf' });
+  };
+  const imp = (auto = false) => h.importDownloads({ user, repo, env, body: { agencyId, auto }, fetchImpl: fake, budgetMs: 2500 });
+  // 1e keer: het trage jaaroverzicht staat vooraan en gebruikt de tijd op; het wordt gemeld, de rest volgt.
+  let r = (await imp()).jsonBody;
+  assert.deepEqual([r.added, r.left, r.failed.map((f) => f.title)], [0, 8, ['Jaaroverzicht 2026 (factuurstelsel)']]);
+  assert.match(r.failed[0].message, /te lang/);
+  // 2e keer: het mislukte item achteraan, dus eerst de rest.
+  r = (await imp()).jsonBody;
+  assert.equal(r.added, 7);
+  assert.deepEqual(r.failed.map((f) => f.title), ['Privacybeleid', 'Jaaroverzicht 2026 (factuurstelsel)']);
+  assert.match(r.failed[0].message, /sessie .* verlopen/);
+  assert.equal(r.left, 0);
+  assert.deepEqual(cookiesTo, ['']);   // geen sessiecookie naar het andere adres
+  const jo = (await repo.listDocuments()).find((d) => d.title === 'Jaaroverzicht 2026 (kasstelsel)');
+  assert.equal((await repo.getDocumentFile(jo.id)).toString(), '%PDF-1.4 /bestanden/jo-2026.pdf');
+  // Met de hand opnieuw: nu lukt het jaaroverzicht wel.
+  slow = false;
+  r = (await imp()).jsonBody;
+  assert.deepEqual([r.added, r.failed.map((f) => f.title)], [1, ['Privacybeleid']]);
+  // Automatisch na 3 mislukte keren niet meer proberen, wel melden.
+  await imp();
+  const st = await repo.getDownloadSync(agencyId);
+  assert.equal(st.items['download:15'].tries, 3);
+  await repo.setDownloadSync(agencyId, { ...st, at: '2026-01-01T00:00:00Z' });
+  let tried = false;
+  const r2 = (await h.importDownloads({ user, repo, env, body: { agencyId, auto: true }, fetchImpl: async (url, init) => { if (new URL(url).pathname === '/downloads/15') tried = true; return fake(url, init); }, budgetMs: 2500 })).jsonBody;
+  assert.equal(tried, false);
+  assert.deepEqual(r2.failed.map((f) => f.title), ['Privacybeleid']);
 });

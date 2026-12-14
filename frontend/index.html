@@ -3247,6 +3247,8 @@
     }
     if (hasModule('documenten') && can('documents:read')) { const r = await api('GET', 'documents').catch(() => null); if (r) { docs = r.documents; renderNewDocs(); if (!$('tab-documenten').hidden) renderDocs(); } }
   }
+  // Wat niet lukte, met de reden (zoals "het downloaden duurde te lang").
+  const failedText = (list) => (list && list.length ? `Niet gelukt (${list.length}): ${list.slice(0, 8).map((f) => `${f.title} (${f.message})`).join('; ')}${list.length > 8 ? '; …' : ''}. Klik later nog eens; blijft het misgaan, laat het dan weten.` : '');
   function renderDlBox() {
     const ags = pbAgencies();
     $('dlBox').hidden = !ags.length || !can('documents:write');
@@ -3259,7 +3261,8 @@
     ev.target.disabled = true; busy(1);
     try {
       const r = await api('POST', 'portabase/downloads', { agencyId: id });
-      $('dlOk').textContent = `${r.found} documenten gevonden in Portabase: ${r.added} nieuw opgehaald${r.updated ? `, ${r.updated} vervaldatum bijgewerkt` : ''}${r.notFile ? `, ${r.notFile} niet als bestand te downloaden` : ''}.${r.left ? ` Nog ${r.left} te gaan: klik nog een keer.` : ''}`;
+      $('dlOk').textContent = `${r.found} documenten gevonden in Portabase: ${r.added} nieuw opgehaald${r.updated ? `, ${r.updated} vervaldatum bijgewerkt` : ''}.${r.left ? ` Nog ${r.left} te gaan: klik nog een keer.` : ''}`;
+      $('dlErr').textContent = failedText(r.failed);
       await loadDocs();
     } catch (e) { if (!e.noAccess) $('dlErr').textContent = e.message; }
     finally { ev.target.disabled = false; busy(-1); }
@@ -3397,6 +3400,7 @@
       const r = await api('POST', 'portabase/payouts', { agencyId: id });
       const parts = [`${r.added} nieuw`, r.updated ? `${r.updated} bijgewerkt` : '', r.files ? `${r.files} specificatie${r.files === 1 ? '' : 's'} bij Documenten gezet` : ''].filter(Boolean);
       $('ppOk').textContent = `Opgehaald: ${parts.join(', ')}.${r.partial || r.filesLeft ? ` Nog niet alles (${r.filesLeft ? `${r.filesLeft} specificaties te gaan` : 'nog oudere pagina\'s'}): klik nog een keer.` : ''}`;
+      $('ppErr').textContent = failedText(r.failed);
       await loadPayouts(true);
       if (r.files) loadDocs();
       renderPay(fin.year);
