@@ -115,6 +115,11 @@
   .link.back { margin-bottom: 10px; padding-left: 0; }
   .flag { color: var(--danger); font-size: .8rem; }
   .subhead { font-size: .95rem; margin: 16px 0 2px; }
+  .notice { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--accent, #e07a5f); border-radius: 8px; padding: 8px 12px; margin: 10px 0; font-size: .9rem; display: flex; gap: 8px; align-items: flex-start; }
+  .notice .grow { flex: 1; min-width: 0; }
+  .notice button.link { padding: 0; }
+  .entry.flash { outline: 2px solid var(--accent, #e07a5f); outline-offset: 2px; border-radius: 6px; }
+  .tag.new { background: var(--accent, #e07a5f); color: #fff; }
   .docfolder { border-top: 1px solid var(--line, #e5e5e5); }
   .docfolder > summary { cursor: pointer; padding: 8px 0; font-weight: 600; }
   .docfolder > summary small { font-weight: normal; color: var(--muted); }
@@ -343,6 +348,7 @@
 
 <main id="app" hidden>
   <div class="warn noprint" id="reminderBanner" hidden style="margin:10px 0"></div>
+  <div class="notice noprint" id="newDocsBanner" hidden role="status"></div>
   <div class="warn noprint" id="onboardBanner" hidden style="margin:10px 0"><strong>Eerste stap:</strong> kies bij Instellingen je gastouderbureau(s). <button class="btn small" id="onboardGo" type="button" style="margin-left:8px">Naar Instellingen</button></div>
   <!-- UREN -->
   <section id="tab-uren">
@@ -553,6 +559,7 @@
     </form>
     <div class="card">
       <h2>Documenten</h2>
+      <div id="dlBox" hidden style="margin:0 0 10px"><div style="display:flex;gap:6px;flex-wrap:wrap" id="dlButtons"></div><small style="color:var(--muted)">Jaaroverzichten, kwalificaties (met de datum <em>geldig tot</em> als vervaldatum), algemene documenten en formulieren van het bureau. Na het openen van de app kijkt de app zelf ook (hoogstens eens per 6 uur); wat nieuw is, krijgt het label <em>nieuw</em>.</small><div class="ok" id="dlOk"></div><div class="err" id="dlErr"></div></div>
       <div id="docWarn"></div>
       <div class="grid2" style="margin-bottom:8px">
         <div><label for="docSearch">Zoeken</label><input type="search" id="docSearch" placeholder="Naam, soort, kind of notitie" autocomplete="off"></div>
@@ -3133,7 +3140,7 @@
 
   // --- Module Documenten (alleen als de module aanstaat voor de organisatie; zie backend/src/documents.js) ---
   const hasModule = (key) => !!(me && (me.modules || []).includes(key));
-  const DOC_CAT = { ri: 'Risico-inventarisatie (RI)', beleidsplan: 'Pedagogisch beleids- of ontwikkelplan', vluchtplan: 'Vluchtplan', betaalbewijs: 'Betaalbewijs', vog: 'VOG', ehbo: 'EHBO-certificaat', contract: 'Contract', bon: 'Bon of factuur (kosten)', uitbetaling: 'Uitbetalingen van het bureau', overig: 'Overig' };
+  const DOC_CAT = { ri: 'Risico-inventarisatie (RI)', beleidsplan: 'Pedagogisch beleids- of ontwikkelplan', vluchtplan: 'Vluchtplan', betaalbewijs: 'Betaalbewijs', vog: 'VOG', ehbo: 'EHBO-certificaat', kwalificatie: 'Diploma\'s en kwalificaties', inspectie: 'Inspectierapporten (GGD)', contract: 'Contract', bon: 'Bon of factuur (kosten)', uitbetaling: 'Uitbetalingen van het bureau', jaaroverzicht: 'Jaaroverzichten van het bureau', bureau: 'Algemene documenten van het bureau', formulier: 'Formulieren', overig: 'Overig' };
   let docs = [], docEdit = null;
   const docOpen = new Set();   // mappen die open staan (blijven open na opnieuw tekenen)
   const normText = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
@@ -3152,6 +3159,7 @@
   }
   function renderDocs() {
     const edit = can('documents:write');
+    renderDlBox(); renderNewDocs();
     $('docForm').hidden = !edit;
     const kidName = (id) => { const c = state.children.find((x) => x.id === id); return c ? c.name : ''; };
     if (edit) {
@@ -3166,13 +3174,14 @@
     $('docWarn').innerHTML = due.map((d) => { const n = daysUntil(d.expires); return `<div class="${n < 0 ? 'err' : 'warn'}" style="margin-bottom:6px">${esc(d.title)}: ${n < 0 ? `verlopen op ${nlDate(d.expires)}` : n === 0 ? 'verloopt vandaag' : `verloopt over ${n} dag${n === 1 ? '' : 'en'} (${nlDate(d.expires)})`}.</div>`; }).join('');
     // Mappen per soort (in- en uitklapbaar); een grote map per jaar. Zoeken gaat door alles heen: titel, bestandsnaam, soort, kind en notitie.
     const tf = $('docTypeFilter'), tcur = tf.value;
-    tf.innerHTML = `<option value="">Alle soorten</option>${Object.entries(DOC_CAT).filter(([k]) => docs.some((d) => d.category === k)).map(([k, l]) => `<option value="${k}">${esc(l)} (${docs.filter((d) => d.category === k).length})</option>`).join('')}`;
+    const nNew = docs.filter((d) => d.unseen).length;
+    tf.innerHTML = `<option value="">Alle soorten</option>${nNew ? `<option value="__new">Alleen nieuw (${nNew})</option>` : ''}${Object.entries(DOC_CAT).filter(([k]) => docs.some((d) => d.category === k)).map(([k, l]) => `<option value="${k}">${esc(l)} (${docs.filter((d) => d.category === k).length})</option>`).join('')}`;
     tf.value = [...tf.options].some((o) => o.value === tcur) ? tcur : '';
     const q = normText($('docSearch').value), only = tf.value;
     const hay = (d) => normText([d.title, d.fileName, DOC_CAT[d.category], kidName(d.childId), d.note].join(' '));
-    const hits = docs.filter((d) => (!only || d.category === only) && (!q || q.split(' ').every((w) => hay(d).includes(w))));
+    const hits = docs.filter((d) => (!only || d.category === only || (only === '__new' && d.unseen)) && (!q || q.split(' ').every((w) => hay(d).includes(w))));
     const yearOf = (d) => (d.period || d.at || '').slice(0, 4);
-    const item = (d) => `<div class="entry" style="flex-wrap:wrap"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(d.title)}${d.expires ? `<span class="tag">tot ${nlDate(d.expires)}</span>` : ''}</div>
+    const item = (d) => `<div class="entry" data-docid="${esc(d.id)}" style="flex-wrap:wrap"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(d.title)}${d.unseen ? '<span class="tag new">nieuw</span>' : ''}${d.expires ? `<span class="tag">tot ${nlDate(d.expires)}</span>` : ''}</div>
       <div class="meta">${esc(d.fileName)} · ${kb(d.size)}${d.childId ? ` · ${esc(kidName(d.childId) || 'kind verwijderd')}` : ''} · ${nlDate(d.at.slice(0, 10))}</div>${d.note ? `<div class="meta note">${esc(d.note)}</div>` : ''}</div>
       <div class="act"><button class="btn secondary small" type="button" data-docdl="${esc(d.id)}">Downloaden</button>${edit ? `<button class="link" type="button" data-docedit="${esc(d.id)}" title="Wijzigen">✎</button><button class="link" type="button" data-docdel="${esc(d.id)}" title="Verwijderen">✕</button>` : ''}</div></div>`;
     const sorted = (l) => [...l].sort((a, b) => String(b.period || '').localeCompare(String(a.period || '')) || a.title.localeCompare(b.title, 'nl', { numeric: true }));
@@ -3187,6 +3196,74 @@
         return `<details class="docfolder" data-cat="${k}"${open || docOpen.has(k) ? ' open' : ''}><summary>📁 ${esc(DOC_CAT[k])} <small>(${l.length})</small></summary>${body}</details>`;
       }).join('');
   }
+  // --- Nieuwe documenten (automatisch opgehaald uit Portabase): melding bovenaan, klik toont het document in zijn map ---
+  function renderNewDocs() {
+    const fresh = docs.filter((d) => d.unseen).sort((a, b) => b.at.localeCompare(a.at));
+    const el = $('newDocsBanner');
+    el.hidden = !fresh.length;
+    if (!fresh.length) return;
+    const show = fresh.slice(0, 5);
+    el.innerHTML = `<span aria-hidden="true">📄</span><div class="grow"><strong>${fresh.length === 1 ? 'Nieuw document' : `${fresh.length} nieuwe documenten`} uit Portabase:</strong>
+      ${show.map((d) => `<button class="link" type="button" data-newdoc="${esc(d.id)}">${esc(d.title)}</button>`).join(', ')}${fresh.length > show.length ? ` en nog ${fresh.length - show.length}. <button class="link" type="button" data-newall="1">Alle nieuwe bekijken</button>` : ''}</div>
+      <button class="link" type="button" data-newseen="1" title="Alles als gezien markeren" aria-label="Alles als gezien markeren">✕</button>`;
+  }
+  async function markSeen(body) {
+    await guard(() => api('POST', 'documents/seen', body));
+    docs = docs.map((d) => (body.all || (body.ids || []).includes(d.id) ? { ...d, unseen: false } : d));
+    if (!$('tab-documenten').hidden) renderDocs(); else renderNewDocs();
+  }
+  // Het document laten zien in zijn map (map en jaar open, eroverheen scrollen, even oplichten); niet openen.
+  async function revealDoc(id) {
+    document.querySelector('nav button[data-tab=documenten]').click();
+    $('docSearch').value = ''; $('docTypeFilter').value = '';
+    await loadDocs();
+    const d = docs.find((x) => x.id === id);
+    if (!d) return;
+    docOpen.add(d.category);
+    await markSeen({ ids: [id] });   // tekent de lijst opnieuw, met de map open
+    const row = document.querySelector(`#docList .entry[data-docid="${CSS.escape(id)}"]`);
+    if (!row) return;
+    for (let p = row.parentElement; p && p !== $('docList'); p = p.parentElement) if (p.tagName === 'DETAILS') p.open = true;
+    row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    row.classList.add('flash'); setTimeout(() => row.classList.remove('flash'), 4000);
+  }
+  $('newDocsBanner').addEventListener('click', async (ev) => {
+    const t = ev.target.dataset;
+    if (t.newdoc) revealDoc(t.newdoc);
+    else if (t.newall) { document.querySelector('nav button[data-tab=documenten]').click(); await loadDocs(); $('docSearch').value = ''; $('docTypeFilter').value = '__new'; renderDocs(); }
+    else if (t.newseen) markSeen({ all: true });
+  });
+  // Na het openen van de app: bij elk bureau met Portabase kijken of er nieuwe documenten (en uitbetalingen) zijn. De server doet dat
+  // hoogstens eens per 6 uur per bureau; fouten (zoals een verlopen wachtwoord) blijven hier stil en staan bij Instellingen.
+  let autoChecked = false;
+  async function autoCheckPortabase() {
+    if (autoChecked || !me || !me.organisation) return;
+    autoChecked = true;
+    const ags = pbAgencies();
+    const doDocs = hasModule('documenten') && can('documents:write'), doPay = hasModule('financieel') && can('costs:write');
+    for (const a of ags) {
+      if (doDocs) await api('POST', 'portabase/downloads', { agencyId: a.id, auto: true }).catch(() => null);
+      if (doPay) await api('POST', 'portabase/payouts', { agencyId: a.id, auto: true }).catch(() => null);
+    }
+    if (hasModule('documenten') && can('documents:read')) { const r = await api('GET', 'documents').catch(() => null); if (r) { docs = r.documents; renderNewDocs(); if (!$('tab-documenten').hidden) renderDocs(); } }
+  }
+  function renderDlBox() {
+    const ags = pbAgencies();
+    $('dlBox').hidden = !ags.length || !can('documents:write');
+    $('dlButtons').innerHTML = ags.map((a) => `<button class="btn secondary small" type="button" data-dlget="${esc(a.id)}">Ophalen uit Portabase${ags.length > 1 ? ` (${esc(a.name)})` : ''}</button>`).join('');
+  }
+  $('dlButtons').addEventListener('click', async (ev) => {
+    const id = ev.target.dataset.dlget;
+    if (!id) return;
+    $('dlOk').textContent = ''; $('dlErr').textContent = '';
+    ev.target.disabled = true; busy(1);
+    try {
+      const r = await api('POST', 'portabase/downloads', { agencyId: id });
+      $('dlOk').textContent = `${r.found} documenten gevonden in Portabase: ${r.added} nieuw opgehaald${r.updated ? `, ${r.updated} vervaldatum bijgewerkt` : ''}${r.notFile ? `, ${r.notFile} niet als bestand te downloaden` : ''}.${r.left ? ` Nog ${r.left} te gaan: klik nog een keer.` : ''}`;
+      await loadDocs();
+    } catch (e) { if (!e.noAccess) $('dlErr').textContent = e.message; }
+    finally { ev.target.disabled = false; busy(-1); }
+  });
   $('docSearch').addEventListener('input', () => renderDocs());
   $('docTypeFilter').addEventListener('change', () => renderDocs());
   $('docList').addEventListener('toggle', (ev) => { const c = ev.target.dataset && ev.target.dataset.cat; if (c && !$('docSearch').value && !$('docTypeFilter').value) { if (ev.target.open) docOpen.add(c); else docOpen.delete(c); } }, true);
@@ -4035,6 +4112,7 @@
     render();
     renderOpening();
     loadAccounts();
+    autoCheckPortabase();
   }
 
   async function init() {

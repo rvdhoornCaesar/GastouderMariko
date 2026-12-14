@@ -473,6 +473,14 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
         }));
       }
     },
+    // Wat er van /downloads in Portabase al is opgehaald: pdl:<bureau> met per item het document en de versie.
+    async getDownloadSync(agencyId) {
+      try { return JSON.parse((await (await table('settings')).getEntity(scope.id, `pdl:${agencyId}`)).value); } catch (e) { if (e.statusCode === 404) return null; throw e; }
+    },
+    async setDownloadSync(agencyId, value) {
+      if (!/^[a-z0-9]{6,20}$/.test(agencyId)) throw new Error('Ongeldig bureau.');
+      await (await table('settings')).upsertEntity({ partitionKey: scope.id, rowKey: `pdl:${agencyId}`, value: JSON.stringify(value) }, 'Replace');
+    },
     async getPayoutSync(agencyId) {
       try { return JSON.parse((await (await table('settings')).getEntity(scope.id, `ppsync:${agencyId}`)).value); } catch (e) { if (e.statusCode === 404) return null; throw e; }
     },

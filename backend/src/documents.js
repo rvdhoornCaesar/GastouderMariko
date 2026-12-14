@@ -6,7 +6,8 @@ const perm = require('./permissions');
 // ontwikkelplan, het vluchtplan, betaalbewijzen van ouders, VOG en EHBO-certificaat. Alleen als de module aanstaat voor de organisatie
 // (zie billing.js) en met het recht documents:read (iedereen) of documents:write (beheerder).
 // De gegevens staan in de instellingentabel (doc:<id>), het bestand in Blob Storage (zie repo.js). Uitbetalingsspecificaties komen uit Portabase (zie importPayouts in handlers.js).
-const CATEGORIES = ['ri', 'beleidsplan', 'vluchtplan', 'betaalbewijs', 'vog', 'ehbo', 'contract', 'bon', 'uitbetaling', 'overig'];   // bon: bon of factuur bij kosten; uitbetaling: specificatie uit Portabase (Financieel plus)
+// jaaroverzicht, kwalificatie, inspectie, bureau en formulier: uit Portabase → Downloads (zie importDownloads in handlers.js).
+const CATEGORIES = ['ri', 'beleidsplan', 'vluchtplan', 'betaalbewijs', 'vog', 'ehbo', 'kwalificatie', 'inspectie', 'contract', 'bon', 'uitbetaling', 'jaaroverzicht', 'bureau', 'formulier', 'overig'];   // bon: bon of factuur bij kosten; uitbetaling: specificatie uit Portabase (Financieel plus)
 const MAX_BYTES = 10 * 1024 * 1024;
 // Toegestane soorten bestanden, op extensie. Het type dat terug wordt gestuurd komt altijd uit deze lijst, nooit uit het verzoek.
 const TYPES = {
@@ -49,7 +50,7 @@ const guard = (user, write) => {
   perm.require(user, write ? 'documents:write' : 'documents:read');
 };
 const view = (d) => ({ id: d.id, title: d.title, category: d.category, childId: d.childId || null, expires: d.expires || null, note: d.note || '',
-  fileName: d.fileName, contentType: d.contentType, size: d.size, by: d.by, at: d.at, ...(d.period ? { period: d.period } : {}) });   // period: maand waar het over gaat (uitbetalingen)
+  fileName: d.fileName, contentType: d.contentType, size: d.size, by: d.by, at: d.at, ...(d.period ? { period: d.period } : {}), ...(d.unseen ? { unseen: true } : {}) });   // unseen: automatisch opgehaald en nog niet bekeken   // period: maand waar het over gaat (uitbetalingen)
 const parseDocId = (id) => { if (typeof id !== 'string' || !ID.test(id)) throw new HttpError(404, 'Document niet gevonden.'); return id; };
 
 async function listDocuments({ user, repo }) {
@@ -77,6 +78,15 @@ async function uploadDocument({ user, repo, body, now = new Date() }) {
   await repo.putDocumentFile(doc.id, buf, doc.contentType);
   await repo.saveDocument(doc);
   return { status: 201, jsonBody: view(doc) };
+}
+
+// Nieuwe documenten als gezien markeren: { ids: [...] } of { all: true } (iedereen die documenten mag zien).
+async function markDocumentsSeen({ user, repo, body }) {
+  guard(user, false);
+  const ids = body && Array.isArray(body.ids) ? body.ids.filter((x) => typeof x === 'string' && ID.test(x)).slice(0, 1000) : [];
+  const all = !!(body && body.all === true);
+  for (const d of await repo.listDocuments()) if (d.unseen && (all || ids.includes(d.id))) { const { unseen, ...rest } = d; await repo.saveDocument(rest); }
+  return { status: 204 };
 }
 
 // Gegevens wijzigen (titel, soort, kind, vervaldatum, notitie); het bestand blijft hetzelfde.
@@ -116,4 +126,4 @@ async function downloadDocument({ user, repo, params }) {
   };
 }
 
-module.exports = { CATEGORIES, MAX_BYTES, listDocuments, uploadDocument, updateDocument, deleteDocument, downloadDocument };
+module.exports = { TYPES, MAGIC, CATEGORIES, MAX_BYTES, markDocumentsSeen, listDocuments, uploadDocument, updateDocument, deleteDocument, downloadDocument };

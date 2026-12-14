@@ -23,6 +23,15 @@ function cookieJar() {
   };
 }
 
+const DOWNLOAD_PATH = /^\/(?:menu\/overzicht\/download|downloads\/\d+|downloads\/kwalificatie\/\d+|downloads\/jaaroverzicht\/(?:regulier|fiscaal)\/\d{4})$/;
+// Bestandsnaam uit Content-Disposition (filename*=UTF-8''... gaat voor filename="...").
+function fileNameOf(cd) {
+  const v = String(cd || '');
+  const star = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/.exec(v);
+  if (star) { try { return decodeURIComponent(star[1].trim().replace(/^"|"$/g, '')); } catch { /* val terug op filename */ } }
+  const m = /filename\s*=\s*"([^"]*)"|filename\s*=\s*([^;]+)/i.exec(v);
+  return m ? (m[1] !== undefined ? m[1] : m[2]).trim() : '';
+}
 const textOf = (html) => String(html).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
 const alertOf = (html) => { const m = /<div[^>]*class="[^"]*alert-danger[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(html); return m ? textOf(m[1]).slice(0, 200) : ''; };
 const isLoginPage = (html) => /<form[^>]*name="login"/i.test(html) && /name="password"/i.test(html);
@@ -109,13 +118,14 @@ async function openSession({ baseUrl, username, password, fetchImpl = fetch }) {
     return { status: r.status, location: r.headers.get('location') || '' };
   }
   // Een bestand downloaden (alleen /menu/overzicht/download, zoals de downloadknop bij Uitbetalingen). Geeft de bytes en het type.
+  // Ook de downloads van /downloads (jaaroverzichten, kwalificaties, algemene documenten en formulieren).
   async function getFile(path) {
     const u = sameOrigin(path);
-    if (!u || u.pathname !== '/menu/overzicht/download') throw new PortabaseError('unexpected', 'Onverwacht downloadadres in Portabase.');
+    if (!u || !DOWNLOAD_PATH.test(u.pathname)) throw new PortabaseError('unexpected', 'Onverwacht downloadadres in Portabase.');
     const r = await go(u.href, { headers: { accept: 'application/pdf,*/*' } });
     if (r.status >= 300 && r.status < 400) throw new PortabaseError('unexpected', 'Portabase stuurde de download door naar een andere pagina (sessie verlopen?).');
     if (r.status !== 200) throw new PortabaseError('unexpected', `Portabase gaf status ${r.status} voor een download.`);
-    return { buf: Buffer.from(await r.arrayBuffer()), contentType: r.headers.get('content-type') || '' };
+    return { buf: Buffer.from(await r.arrayBuffer()), contentType: r.headers.get('content-type') || '', fileName: fileNameOf(r.headers.get('content-disposition')) };
   }
   return { landing: to.pathname, get, send, submitRegistration, getFile };
 }
@@ -237,6 +247,45 @@ function parsePayouts(html) {
   return { payouts, lastPage: Math.max(1, ...pages) };
 }
 
+// Downloads (/downloads): vier lijsten. De soort komt uit het adres van de link: /downloads/jaaroverzicht/<regulier|fiscaal>/<jaar>,
+// /downloads/kwalificatie/<nr> (met afgiftedatum en Geldig tot) en /downloads/<nr> (Algemeen of Formulieren; welke van de twee staat in
+// de kop boven of in de tabel). Per item een vaste sleutel, zodat een tweede keer ophalen niets dubbel binnenhaalt.
+function parseDownloads(html) {
+  const s = String(html), items = [];
+  const tables = [...s.matchAll(/<table[\s>][\s\S]*?<\/table>/gi)];
+  let prevEnd = 0;
+  for (const t of tables) {
+    const table = t[0];
+    const head = s.slice(prevEnd, t.index) + (table.split(/<tbody/i)[0] || '');
+    prevEnd = t.index + table.length;
+    const sec = [...head.matchAll(/\b(Algemeen|Formulieren)\b/g)].pop();
+    const section = sec && sec[1] === 'Formulieren' ? 'formulier' : 'algemeen';
+    for (const row of table.match(/<tr[\s>][\s\S]*?<\/tr>/gi) || []) {
+      const cells = (row.match(/<td[\s>][\s\S]*?<\/td>/gi) || []);
+      if (!cells.length) continue;
+      const first = cells[0].replace(/<small[\s\S]*?<\/small>/gi, ' ').replace(/<br\s*\/?>[\s\S]*$/i, ' ');
+      const title = unescapeHtml(textOf(first));
+      for (const m of row.matchAll(/href="[^"]*?(\/downloads\/jaaroverzicht\/(regulier|fiscaal)\/(\d{4}))"/g)) {
+        items.push({ kind: 'jaaroverzicht', key: `jaaroverzicht:${m[2]}:${m[3]}`, path: m[1], year: m[3], title: `Jaaroverzicht ${m[3]} (${m[2] === 'fiscaal' ? 'kasstelsel' : 'factuurstelsel'})`, version: '' });
+      }
+      const kw = /href="[^"]*?(\/downloads\/kwalificatie\/(\d+))"(?:[^>]*\btitle="([^"]*)")?/.exec(row);
+      if (kw) {
+        const dates = cells.slice(1).map((c) => dateOf(textOf(c)));
+        items.push({ kind: 'kwalificatie', key: `kwalificatie:${kw[2]}`, path: kw[1], title: textOf(cells[0]).replace(/\s+/g, ' ').trim(), fileName: kw[3] ? unescapeHtml(kw[3]) : '',
+          issued: dates[0] || null, expires: dates[1] || null, version: dates[1] || '' });
+        continue;
+      }
+      const dl = /href="[^"]*?(\/downloads\/(\d+))"/.exec(row);
+      if (dl) {
+        const sub = (/<small[^>]*>([\s\S]*?)<\/small>/i.exec(cells[0]) || [])[1];
+        const changed = cells.slice(1).map((c) => dateOf(textOf(c))).find(Boolean) || null;
+        items.push({ kind: section, key: `download:${dl[2]}`, path: dl[1], title, note: sub ? unescapeHtml(textOf(sub)).slice(0, 300) : '', changed, version: changed || '' });
+      }
+    }
+  }
+  return items;
+}
+
 // Namen vergelijken: hoofdletters, accenten en leestekens tellen niet mee.
 const normName = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z\s'-]/g, ' ').replace(/\s+/g, ' ').trim();
 // Is de naam in Portabase dit kind? Gelijke volledige naam; of voornaam vooraan en achternaam achteraan (Portabase noemt soms ook
@@ -249,4 +298,4 @@ function sameChild(child, pbName) {
   return !!f && p.split(' ')[0] === f.split(' ')[0];
 }
 
-module.exports = { parsePayouts, parseCreateForm, sameChild, normName, login, openSession, parseRegistrationList, parseRegistration, monthOf, PortabaseError };
+module.exports = { parseDownloads, fileNameOf, parsePayouts, parseCreateForm, sameChild, normName, login, openSession, parseRegistrationList, parseRegistration, monthOf, PortabaseError };

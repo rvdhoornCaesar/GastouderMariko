@@ -430,10 +430,13 @@ async function importPayouts({ user, repo, body, env, now = new Date(), fetchImp
   perm.requireModule(user, 'financieel');
   perm.require(user, 'costs:write');
   const agencyId = body && typeof body.agencyId === 'string' ? body.agencyId : '';
+  const auto = !!(body && body.auto);
+  const prevSync = await repo.getPayoutSync(agencyId);
+  if (auto && prevSync && prevSync.at && now - new Date(prevSync.at) < AUTO_HOURS * 3600000 && prevSync.complete && !prevSync.filesLeft) return { status: 200, jsonBody: { skipped: true } };
   const { agency, session } = await portabaseLogin({ repo, agencyId, env, now, fetchImpl });
   const deadline = Date.now() + budgetMs;
   const known = new Map((await repo.listPayouts()).filter((p) => p.agencyId === agencyId).map((p) => [p.number, p]));
-  const sync = (await repo.getPayoutSync(agencyId)) || { complete: false, nextPage: 1 };
+  const sync = prevSync ? { complete: prevSync.complete, nextPage: prevSync.nextPage } : { complete: false, nextPage: 1 };
   const changed = new Map();
   let added = 0, updated = 0, partial = false;
   const take = (list) => {
@@ -474,15 +477,91 @@ async function importPayouts({ user, repo, body, env, now = new Date(), fetchImp
       try { file = await session.getFile(`/menu/overzicht/download?t=payment&id=${p.downloadId}`); } catch (e) { if (e instanceof portabase.PortabaseError) { filesLeft++; continue; } throw e; }
       if (!file.buf.length || file.buf.length > 10 * 1024 * 1024 || file.buf.subarray(0, 4).toString('latin1') !== '%PDF') { p.docId = 'geen'; changed.set(p.number, p); continue; }
       const doc = { id: require('node:crypto').randomBytes(8).toString('hex'), title: `Uitbetaling ${p.number} ${p.description}`.slice(0, 120), category: 'uitbetaling', childId: null, expires: null, period: p.month || null,
-        note: `Uitbetalingsspecificatie uit Portabase (${agency.name}).`.slice(0, 500), fileName: `uitbetaling-${p.number}.pdf`, contentType: 'application/pdf', size: file.buf.length, by: user.email, at: now.toISOString() };
+        note: `Uitbetalingsspecificatie uit Portabase (${agency.name}).`.slice(0, 500), fileName: `uitbetaling-${p.number}.pdf`, contentType: 'application/pdf', size: file.buf.length, by: user.email, at: now.toISOString(), ...(auto ? { unseen: true } : {}) };
       await repo.putDocumentFile(doc.id, file.buf, doc.contentType);
       await repo.saveDocument(doc);
       p.docId = doc.id; changed.set(p.number, p); files++;
     }
   }
   if (changed.size) await repo.savePayouts([...changed.values()]);
-  await repo.setPayoutSync(agencyId, { ...sync, at: now.toISOString() });
+  await repo.setPayoutSync(agencyId, { ...sync, at: now.toISOString(), filesLeft });
   return { status: 200, jsonBody: { added, updated, total: known.size, files, filesLeft, partial, complete: !!sync.complete } };
+}
+
+// --- Downloads uit Portabase (module Documenten): /downloads met jaaroverzichten, kwalificaties (met Geldig tot als vervaldatum),
+// algemene documenten van het bureau en formulieren. Alles komt bij Documenten, in een map per soort. Wat al is opgehaald (pdl:<bureau>)
+// wordt niet opnieuw gehaald; een nieuwe versie (andere datum Laatste wijziging) komt erbij als nieuw document, de oude blijft staan.
+// Een kwalificatie met een andere Geldig tot krijgt de nieuwe vervaldatum. Een document dat de gebruiker verwijdert, komt niet terug.
+const DOWNLOAD_FILES = 15, AUTO_HOURS = 6;
+const categoryOfDownload = (it) => {
+  if (it.kind === 'jaaroverzicht') return 'jaaroverzicht';
+  if (it.kind === 'formulier') return 'formulier';
+  if (it.kind === 'algemeen') return 'bureau';
+  const t = it.title.toLowerCase();
+  if (/ehbo|eerste hulp/.test(t)) return 'ehbo';
+  if (/risico/.test(t)) return 'ri';
+  if (/\bvog\b|verklaring omtrent/.test(t)) return 'vog';
+  if (/inspectie|ggd/.test(t)) return 'inspectie';
+  return 'kwalificatie';
+};
+// Het soort bestand aan de eerste bytes (en voor Office-bestanden de extensie van de bestandsnaam); null als het geen bekend bestand is.
+function fileExt(buf, name) {
+  const docs = require('./documents');
+  const named = (/\.([a-z0-9]{1,5})$/i.exec(name || '') || [])[1];
+  const ext = named && named.toLowerCase();
+  const starts = (bytes) => bytes.every((x, i) => buf[i] === x);
+  if (starts(docs.MAGIC.pdf)) return 'pdf';
+  if (starts(docs.MAGIC.png)) return 'png';
+  if (starts(docs.MAGIC.jpg)) return 'jpg';
+  if (starts([0x50, 0x4b])) return ext === 'xlsx' ? 'xlsx' : ext === 'docx' ? 'docx' : null;
+  if (starts([0xd0, 0xcf, 0x11, 0xe0])) return ext === 'xls' ? 'xls' : ext === 'doc' ? 'doc' : null;
+  return null;
+}
+async function importDownloads({ user, repo, body, env, now = new Date(), fetchImpl, budgetMs = 25000 }) {
+  perm.requireModule(user, 'documenten');
+  perm.require(user, 'documents:write');
+  const docs = require('./documents');
+  const agencyId = body && typeof body.agencyId === 'string' ? body.agencyId : '';
+  const auto = !!(body && body.auto);
+  const prev = await repo.getDownloadSync(agencyId);
+  // Automatisch (na het openen van de app): hoogstens eens per AUTO_HOURS uur per bureau, en alleen als er al eens is opgehaald zonder fout.
+  if (auto && prev && prev.at && now - new Date(prev.at) < AUTO_HOURS * 3600000 && !prev.left) return { status: 200, jsonBody: { skipped: true } };
+  const { agency, session } = await portabaseLogin({ repo, agencyId, env, now, fetchImpl });
+  const deadline = Date.now() + budgetMs;
+  let items;
+  try { items = portabase.parseDownloads(await session.get('/downloads')); } catch (e) { portabaseFail(e); }
+  const state = prev || { items: {} };
+  const save = () => repo.setDownloadSync(agencyId, { ...state, at: now.toISOString(), left });
+  let added = 0, updated = 0, notFile = 0, left = 0;
+  for (const it of items) {
+    const st = state.items[it.key];
+    if (st && st.version === it.version) continue;
+    // Kwalificatie met een andere Geldig tot: alleen de vervaldatum bijwerken (zelfde bestand in Portabase).
+    if (st && it.kind === 'kwalificatie') {
+      const doc = st.docId && st.docId !== 'geen' ? await repo.getDocument(st.docId) : null;
+      if (doc) { await repo.saveDocument({ ...doc, expires: it.expires }); updated++; }
+      state.items[it.key] = { ...st, version: it.version };
+      continue;
+    }
+    if (added >= DOWNLOAD_FILES || Date.now() > deadline) { left++; continue; }
+    let file;
+    try { file = await session.getFile(it.path); } catch (e) { if (e instanceof portabase.PortabaseError) { left++; continue; } throw e; }
+    const ext = file.buf.length && file.buf.length <= docs.MAX_BYTES ? fileExt(file.buf, file.fileName || it.fileName) : null;
+    if (!ext) { state.items[it.key] = { docId: 'geen', version: it.version, at: now.toISOString() }; notFile++; continue; }
+    const base = (file.fileName || it.fileName || it.title).replace(/\.[a-z0-9]{1,5}$/i, '').replace(/[\\/"\u0000-\u001f]/g, '_').trim().slice(0, 140) || 'document';
+    const period = it.kind === 'jaaroverzicht' ? `${it.year}-12` : ((it.issued || it.changed || '').slice(0, 7) || null);
+    const doc = { id: require('node:crypto').randomBytes(8).toString('hex'), title: it.title.slice(0, 120), category: categoryOfDownload(it), childId: null,
+      expires: it.kind === 'kwalificatie' ? it.expires : null, period,
+      note: [it.note, st ? `Nieuwe versie (${it.changed || 'gewijzigd'}).` : '', `Uit Portabase (${agency.name}).`].filter(Boolean).join(' ').slice(0, 500),
+      fileName: `${base}.${ext}`, contentType: docs.TYPES[ext], size: file.buf.length, by: user.email, at: now.toISOString(), ...(auto ? { unseen: true } : {}) };
+    await repo.putDocumentFile(doc.id, file.buf, doc.contentType);
+    await repo.saveDocument(doc);
+    state.items[it.key] = { docId: doc.id, version: it.version, at: now.toISOString() };
+    added++;
+    if (added % 5 === 0) await save();
+  }
+  await save();
+  return { status: 200, jsonBody: { found: items.length, added, updated, notFile, left } };
 }
 
 async function sendPortabase(args) {
@@ -1027,4 +1106,4 @@ async function deleteAccount({ user, repo, params }) {
   return { status: 204 };
 }
 
-module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putZeroReg, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin, testHoursLogin, comparePortabase, fillPortabase, sendPortabase, listPayouts, importPayouts, passwordResetInfo, forgotPassword, checkLink, renewLink, resetPassword };
+module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putZeroReg, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin, testHoursLogin, comparePortabase, fillPortabase, sendPortabase, listPayouts, importPayouts, importDownloads, passwordResetInfo, forgotPassword, checkLink, renewLink, resetPassword };
