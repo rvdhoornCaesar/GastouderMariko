@@ -119,6 +119,23 @@ async function importBank({ user, repo, body, now = new Date() }) {
     const plain = list.filter((l) => !l.words.length);
     return (words.length ? null : plain[plain.length - 1]) || list[list.length - 1];
   };
+  // Bonnen die al zijn ingevoerd (een handmatige kostenpost, vaak met een foto van de bon): een nieuwe afschrijving met precies hetzelfde
+  // bedrag, 3 dagen vóór tot 14 dagen na de datum van de bon, wordt er vanzelf aan gekoppeld (de dichtstbijzijnde datum gaat voor).
+  const taken = new Set(all.map((t) => t.costId).filter(Boolean));
+  const openCosts = (await repo.listCosts()).filter((c) => !taken.has(c.id));
+  const dayDiff = (a, b2) => Math.round((Date.parse(a) - Date.parse(b2)) / 86400000);
+  const matchCost = (tx) => {
+    let best = null;
+    for (const c of openCosts) {
+      if (taken.has(c.id) || Math.abs(c.amount + tx.amount) > 0.005) continue;
+      const d = dayDiff(tx.date, c.date);
+      if (d < -3 || d > 14) continue;
+      const score = Math.abs(d) + (d < 0 ? 0.5 : 0);   // bij gelijke afstand gaat een bon van vóór de afschrijving voor
+      if (!best || score < best.score) best = { c, score };
+    }
+    return best && best.c;
+  };
+  let matched = 0;
   const seen = new Map(), add = [];
   for (const r of rows) {
     const key = [account.id, r.date, r.amount.toFixed(2), r.counterparty, r.description].join('|');
@@ -132,12 +149,14 @@ async function importBank({ user, repo, body, now = new Date() }) {
       const l = list && bestMatch(list, descWords(tx.description));
       if (l) { tx.include = !!l.include; if (l.category) tx.category = l.category; }
       if (tx.counterIban && ownIbans.has(String(tx.counterIban).toUpperCase().replace(/\s+/g, ''))) tx.include = false;
+      const c = tx.category !== 'prive' && matchCost(tx);
+      if (c) { tx.costId = c.id; tx.category = c.category; tx.include = true; taken.add(c.id); matched += 1; }
     }
     add.push(tx);
   }
   await repo.saveBankTxs(add);
   const dates = rows.map((r) => r.date).sort();
-  return { status: 200, jsonBody: { added: add.length, skipped: rows.length - add.length, from: dates[0], to: dates[dates.length - 1] } };
+  return { status: 200, jsonBody: { added: add.length, skipped: rows.length - add.length, matched, from: dates[0], to: dates[dates.length - 1] } };
 }
 
 // GET /api/bank/transactions?year=JJJJ
@@ -167,9 +186,10 @@ async function updateBankTransaction({ user, repo, params, body }) {
     else {
       if (t.amount >= 0) throw bad('Alleen een afgeschreven regel kan bij een kostenpost horen.');
       if ((next.category || t.category) === 'prive') throw bad('Een privé-opname kan niet bij een kostenpost horen.');
-      if (typeof b.costId !== 'string' || !ID.test(b.costId) || !(await repo.getCost(b.costId))) throw bad('Kies een kostenpost uit de lijst.');
+      const cost = typeof b.costId === 'string' && ID.test(b.costId) ? await repo.getCost(b.costId) : null;
+      if (!cost) throw bad('Kies een kostenpost uit de lijst.');
       if ((await repo.listBankTx()).some((x) => x.costId === b.costId && x.id !== t.id)) throw bad('Deze kostenpost hoort al bij een andere bankregel.');
-      next.costId = b.costId;
+      next.costId = b.costId; next.category = cost.category;   // de soort komt van de kostenpost
     }
   }
   // Bijgeschreven regels: verdelen over kinderen en maanden (uitbetaling van het bureau, ook deelbetalingen en één betaling voor meer kinderen),

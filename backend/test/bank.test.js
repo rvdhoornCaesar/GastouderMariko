@@ -86,7 +86,7 @@ test('rekeningen, importeren zonder dubbelen, aan/uit, soort, koppelen en verwij
   await assert.rejects(run(b.importBank, u, { body: { accountId: gem.id, content: ING } }), (e) => e.status === 400 && /niet van Knab/.test(e.message));
   await assert.rejects(run(b.importBank, u, { body: { accountId: gem.id, content: 'onzin' } }), { status: 400 });
   const imp = (await run(b.importBank, u, { body: { accountId: gem.id, content: KNAB } })).jsonBody;
-  assert.deepEqual(imp, { added: 4, skipped: 0, from: '2026-03-14', to: '2026-03-15' });
+  assert.deepEqual(imp, { added: 4, skipped: 0, matched: 0, from: '2026-03-14', to: '2026-03-15' });
   // nog een keer: niets dubbel
   assert.deepEqual((await run(b.importBank, u, { body: { accountId: gem.id, content: KNAB } })).jsonBody.added, 0);
   assert.equal((await run(b.importBank, u, { body: { accountId: zak.id, content: ING } })).jsonBody.added, 1);
@@ -102,8 +102,8 @@ test('rekeningen, importeren zonder dubbelen, aan/uit, soort, koppelen en verwij
   assert.deepEqual([upd.include, upd.category], [true, 'speelgoed']);
   await assert.rejects(run(b.updateBankTransaction, u, { params: { id: bureau.id }, body: { category: 'eten' } }), { status: 400 });
   // koppelen aan een handmatige kostenpost; een tweede regel aan dezelfde post kan niet
-  const cost = (await run(c.createCost, u, { body: { date: '2026-03-14', amount: 12.5, category: 'speelgoed', description: 'Duplo (bon)' } })).jsonBody;
-  await run(b.updateBankTransaction, u, { params: { id: duplo.id }, body: { costId: cost.id } });
+  const cost = (await run(c.createCost, u, { body: { date: '2026-03-14', amount: 12.5, category: 'cadeaus', description: 'Duplo (bon)' } })).jsonBody;
+  assert.equal((await run(b.updateBankTransaction, u, { params: { id: duplo.id }, body: { costId: cost.id } })).jsonBody.category, 'cadeaus');   // de soort komt van de kostenpost
   const brood = txs.find((t) => t.description === 'Brood');
   await assert.rejects(run(b.updateBankTransaction, u, { params: { id: brood.id }, body: { costId: cost.id } }), (e) => e.status === 400 && /andere bankregel/.test(e.message));
   await assert.rejects(run(b.updateBankTransaction, u, { params: { id: duplo.id }, body: { costId: 'bestaatniet1' } }), { status: 400 });
@@ -200,4 +200,25 @@ test('echte Knab-export: Afschrijvingen en Bijschrijvingen; leren van eerdere re
     'NL48KNAB0000000011;17-01-2027;EUR;Afschrijvingen;61,20;NL62BANK0000000012;Gezamenlijke rekening;17-01-2027;Overboeking;thuiswerkvergoeding, telefoon en internet december 2026;;;;REF11;17-01-2027']) } });
   list = (await run(b.listBankTransactions, u, { query: { year: '2027' } })).jsonBody.transactions;
   assert.deepEqual(list.map((t) => [t.date, t.category, t.include]).sort(), [['2027-01-16', 'prive', true], ['2027-01-17', 'vergoeding', true]]);
+});
+
+test('bon vooraf: een nieuwe afschrijving wordt vanzelf aan de kostenpost met hetzelfde bedrag en een passende datum gekoppeld', async () => {
+  const u = beheerder('bankbon');
+  const acc = (await run(b.createBankAccount, u, { body: { name: 'Knab', kind: 'gemengd', iban: 'NL48KNAB0000000011' } })).jsonBody;
+  const cost = (body) => run(c.createCost, u, { body: { category: 'cadeaus', description: 'Bon', ...body } }).then((r) => r.jsonBody);
+  const bon = await cost({ date: '2026-11-02', amount: 23.5, category: 'speelgoed' });
+  const tweede = await cost({ date: '2026-11-04', amount: 23.5 });
+  const telaat = await cost({ date: '2026-10-01', amount: 12 });   // meer dan 14 dagen voor de afschrijving
+  const r = (await run(b.importBank, u, { body: { accountId: acc.id, content: KNAB2([
+    'NL48KNAB0000000011;03-11-2026;EUR;Afschrijvingen;23,50; ;Winkel 1;03-11-2026;Betaalautomaat;Pas 1;;;;B1;03-11-2026',
+    'NL48KNAB0000000011;05-11-2026;EUR;Afschrijvingen;23,50; ;Winkel 2;05-11-2026;Betaalautomaat;Pas 2;;;;B2;05-11-2026',
+    'NL48KNAB0000000011;20-10-2026;EUR;Afschrijvingen;12; ;Winkel 3;20-10-2026;Betaalautomaat;Pas 3;;;;B3;20-10-2026',
+    'NL48KNAB0000000011;06-11-2026;EUR;Afschrijvingen;23,50; ;Winkel 4;06-11-2026;Betaalautomaat;Pas 4;;;;B4;06-11-2026']) } })).jsonBody;
+  assert.equal(r.matched, 2);
+  const txs = (await run(b.listBankTransactions, u, { query: {} })).jsonBody.transactions, by = (p) => txs.find((t) => t.counterparty === p);
+  assert.deepEqual([by('Winkel 1').costId, by('Winkel 1').category, by('Winkel 1').include], [bon.id, 'speelgoed', true]);   // gemengd, maar de bon hoort bij de opvang
+  assert.equal(by('Winkel 2').costId, tweede.id);
+  assert.equal(by('Winkel 3').costId, null);
+  assert.equal(by('Winkel 4').costId, null);   // de bonnen zijn al gekoppeld
+  assert.ok(telaat.id);
 });
