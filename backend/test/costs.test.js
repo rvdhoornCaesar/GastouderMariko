@@ -110,4 +110,7 @@ test('terugkerende kosten: vaste verdeling (zakelijk deel en privé betaald)', a
   // een oude rij zonder de velden blijft bruikbaar; bij wijzigen komen de standaardwaarden erbij
   const old = (await run(c.updateRecurringCost, u, { params: { id: plain.id }, body })).jsonBody;
   assert.deepEqual([old.pct, old.private], [100, false]);
+  // per gewerkte dag (thuiswerkvergoeding)
+  const wd = (await run(c.createRecurringCost, u, { body: { ...body, interval: 'werkdag', amount: '3', description: 'Thuiswerk', private: true } })).jsonBody;
+  assert.deepEqual([wd.interval, wd.amount, wd.pct, wd.private], ['werkdag', 3, 100, true]);
 });

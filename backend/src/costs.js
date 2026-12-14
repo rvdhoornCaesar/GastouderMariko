@@ -70,7 +70,8 @@ async function deleteCost({ user, repo, params }) {
 // Terugkerende kosten (bijvoorbeeld een verzekering per jaar of internet per maand): één rij per afspraak (RowKey rcost:<id>), met een
 // begindatum, een herhaling en optioneel een einddatum. De app rekent de data zelf uit: voorbije keren tellen mee als kosten, latere als
 // verwacht (voorspelling in het jaaroverzicht). Er komen dus geen losse kostenposten bij; zo kan niets dubbel tellen.
-const INTERVALS = ['maand', 'kwartaal', 'jaar'];
+// 'werkdag': een bedrag per gewerkte dag (zoals een thuiswerkvergoeding); de app telt de dagen met opvang zelf (geschreven en geplande uren).
+const INTERVALS = ['maand', 'kwartaal', 'jaar', 'werkdag'];
 async function parseRecurring(body, repo) {
   const b = body || {};
   const { date, ...rest } = await parseCost({ ...b, date: b.start }, repo);
