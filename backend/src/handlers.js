@@ -469,23 +469,32 @@ async function importPayouts({ user, repo, body, env, now = new Date(), fetchImp
   }
   // De pdf's (nieuwste eerst), alleen met de module Documenten. Een document dat de gebruiker heeft verwijderd, komt niet terug.
   let files = 0, filesLeft = 0;
+  const failed = [];
   if (perm.hasModule(user, 'documenten') && perm.can(user, 'documents:write')) {
-    const todo = [...known.values()].filter((p) => p.downloadId && !p.docId).sort((a, b) => b.number.localeCompare(a.number));
+    // Mislukt downloaden (fileError): met de hand opnieuw, automatisch na 3 keer niet meer.
+    const todo = [...known.values()].filter((p) => p.downloadId && !p.docId && !(auto && p.fileTries >= 3)).sort((a, b) => Number(!!a.fileError) - Number(!!b.fileError) || b.number.localeCompare(a.number));
     for (const p of todo) {
-      if (files >= PAYOUT_FILES || Date.now() > deadline) { filesLeft++; continue; }
+      if (files >= PAYOUT_FILES || Date.now() > deadline - 2000) { filesLeft++; continue; }
       let file;
-      try { file = await session.getFile(`/menu/overzicht/download?t=payment&id=${p.downloadId}`); } catch (e) { if (e instanceof portabase.PortabaseError) { filesLeft++; continue; } throw e; }
-      if (!file.buf.length || file.buf.length > 10 * 1024 * 1024 || file.buf.subarray(0, 4).toString('latin1') !== '%PDF') { p.docId = 'geen'; changed.set(p.number, p); continue; }
+      try { file = await session.getFile(`/menu/overzicht/download?t=payment&id=${p.downloadId}`, { timeoutMs: Math.max(5000, Math.min(30000, deadline - Date.now())) }); }
+      catch (e) {
+        if (!(e instanceof portabase.PortabaseError)) throw e;
+        p.fileError = e.message; p.fileTries = (p.fileTries || 0) + 1; changed.set(p.number, p);
+        failed.push({ title: `Uitbetaling ${p.number}`, message: e.message });
+        continue;
+      }
+      if (!file.buf.length || file.buf.length > 10 * 1024 * 1024 || file.buf.subarray(0, 4).toString('latin1') !== '%PDF') { p.docId = 'geen'; changed.set(p.number, p); failed.push({ title: `Uitbetaling ${p.number}`, message: `geen pdf maar ${/html/i.test(file.contentType) ? 'een webpagina' : (file.contentType || 'iets onbekends')}` }); continue; }
       const doc = { id: require('node:crypto').randomBytes(8).toString('hex'), title: `Uitbetaling ${p.number} ${p.description}`.slice(0, 120), category: 'uitbetaling', childId: null, expires: null, period: p.month || null,
         note: `Uitbetalingsspecificatie uit Portabase (${agency.name}).`.slice(0, 500), fileName: `uitbetaling-${p.number}.pdf`, contentType: 'application/pdf', size: file.buf.length, by: user.email, at: now.toISOString(), ...(auto ? { unseen: true } : {}) };
       await repo.putDocumentFile(doc.id, file.buf, doc.contentType);
       await repo.saveDocument(doc);
+      delete p.fileError; delete p.fileTries;
       p.docId = doc.id; changed.set(p.number, p); files++;
     }
   }
   if (changed.size) await repo.savePayouts([...changed.values()]);
   await repo.setPayoutSync(agencyId, { ...sync, at: now.toISOString(), filesLeft });
-  return { status: 200, jsonBody: { added, updated, total: known.size, files, filesLeft, partial, complete: !!sync.complete } };
+  return { status: 200, jsonBody: { added, updated, total: known.size, files, filesLeft, failed, partial, complete: !!sync.complete } };
 }
 
 // --- Downloads uit Portabase (module Documenten): /downloads met jaaroverzichten, kwalificaties (met Geldig tot als vervaldatum),
@@ -533,26 +542,37 @@ async function importDownloads({ user, repo, body, env, now = new Date(), fetchI
   const state = prev || { items: {} };
   const save = () => repo.setDownloadSync(agencyId, { ...state, at: now.toISOString(), left });
   let added = 0, updated = 0, notFile = 0, left = 0;
-  for (const it of items) {
+  const failed = [];
+  // Eerder mislukte items achteraan, zodat een traag of kapot document de rest niet tegenhoudt.
+  const order = [...items].sort((a, b) => Number(!!(state.items[a.key] && state.items[a.key].error)) - Number(!!(state.items[b.key] && state.items[b.key].error)));
+  for (const it of order) {
     const st = state.items[it.key];
-    if (st && st.version === it.version) continue;
+    // Eerder mislukt (st.error): met de hand opnieuw proberen; automatisch na 3 keer niet meer.
+    if (st && st.version === it.version && !st.error) continue;
+    if (st && st.error && auto && st.tries >= 3) { failed.push({ title: it.title, message: st.error }); continue; }
     // Kwalificatie met een andere Geldig tot: alleen de vervaldatum bijwerken (zelfde bestand in Portabase).
-    if (st && it.kind === 'kwalificatie') {
+    if (st && !st.error && it.kind === 'kwalificatie') {
       const doc = st.docId && st.docId !== 'geen' ? await repo.getDocument(st.docId) : null;
       if (doc) { await repo.saveDocument({ ...doc, expires: it.expires }); updated++; }
       state.items[it.key] = { ...st, version: it.version };
       continue;
     }
-    if (added >= DOWNLOAD_FILES || Date.now() > deadline) { left++; continue; }
+    if (added >= DOWNLOAD_FILES || Date.now() > deadline - 2000) { left++; continue; }
     let file;
-    try { file = await session.getFile(it.path); } catch (e) { if (e instanceof portabase.PortabaseError) { left++; continue; } throw e; }
+    try { file = await session.getFile(it.path, { timeoutMs: Math.max(5000, Math.min(30000, deadline - Date.now())) }); }
+    catch (e) {
+      if (!(e instanceof portabase.PortabaseError)) throw e;
+      state.items[it.key] = { ...(st && !st.error ? st : {}), docId: st && !st.error ? st.docId : null, error: e.message, tries: ((st && st.tries) || 0) + 1, version: st && !st.error ? st.version : it.version, at: now.toISOString() };
+      failed.push({ title: it.title, message: e.message });
+      continue;
+    }
     const ext = file.buf.length && file.buf.length <= docs.MAX_BYTES ? fileExt(file.buf, file.fileName || it.fileName) : null;
-    if (!ext) { state.items[it.key] = { docId: 'geen', version: it.version, at: now.toISOString() }; notFile++; continue; }
+    if (!ext) { state.items[it.key] = { docId: 'geen', version: it.version, at: now.toISOString() }; notFile++; failed.push({ title: it.title, message: `geen bestand maar ${/html/i.test(file.contentType) ? 'een webpagina' : (file.contentType || 'iets onbekends')}` }); continue; }
     const base = (file.fileName || it.fileName || it.title).replace(/\.[a-z0-9]{1,5}$/i, '').replace(/[\\/"\u0000-\u001f]/g, '_').trim().slice(0, 140) || 'document';
     const period = it.kind === 'jaaroverzicht' ? `${it.year}-12` : ((it.issued || it.changed || '').slice(0, 7) || null);
     const doc = { id: require('node:crypto').randomBytes(8).toString('hex'), title: it.title.slice(0, 120), category: categoryOfDownload(it), childId: null,
       expires: it.kind === 'kwalificatie' ? it.expires : null, period,
-      note: [it.note, st ? `Nieuwe versie (${it.changed || 'gewijzigd'}).` : '', `Uit Portabase (${agency.name}).`].filter(Boolean).join(' ').slice(0, 500),
+      note: [it.note, st && st.docId && st.docId !== 'geen' ? `Nieuwe versie (${it.changed || 'gewijzigd'}).` : '', `Uit Portabase (${agency.name}).`].filter(Boolean).join(' ').slice(0, 500),
       fileName: `${base}.${ext}`, contentType: docs.TYPES[ext], size: file.buf.length, by: user.email, at: now.toISOString(), ...(auto ? { unseen: true } : {}) };
     await repo.putDocumentFile(doc.id, file.buf, doc.contentType);
     await repo.saveDocument(doc);
@@ -561,7 +581,7 @@ async function importDownloads({ user, repo, body, env, now = new Date(), fetchI
     if (added % 5 === 0) await save();
   }
   await save();
-  return { status: 200, jsonBody: { found: items.length, added, updated, notFile, left } };
+  return { status: 200, jsonBody: { found: items.length, added, updated, notFile, left, failed } };
 }
 
 async function sendPortabase(args) {

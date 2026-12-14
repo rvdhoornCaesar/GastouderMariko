@@ -36,19 +36,19 @@ const run = (fn, user, extra = {}) => fn({ user, repo: base.forInstance(user.ins
 // Voorbeelden met verzonnen gegevens.
 const KNAB = `KNAB EXPORT;;;;;;;;;;;;;;;
 Rekeningnummer;Transactiedatum;Valutacode;CreditDebet;Bedrag;Tegenrekeningnummer;Tegenrekeninghouder;Valutadatum;Betaalwijze;Omschrijving;Type betaling;Machtigingsnummer;Incassant ID;Adres;Referentie;Boekdatum
-NL00KNAB0000000001;14-03-2026;EUR;D;12,50;NL00BANK0000000002;Speelgoedwinkel;14-03-2026;Betaalpas;Duplo;;;;;;14-03-2026
-NL00KNAB0000000001;15-03-2026;EUR;C;1.234,56;NL00BANK0000000003;Gastouderbureau;15-03-2026;Overboeking;"Uitbetaling februari; kind";;;;;;15-03-2026
-NL00KNAB0000000001;15-03-2026;EUR;D;3,20;;Bakker;15-03-2026;Betaalpas;Brood;;;;;;15-03-2026
-NL00KNAB0000000001;15-03-2026;EUR;D;3,20;;Bakker;15-03-2026;Betaalpas;Brood;;;;;;15-03-2026
+NL27KNAB0000000001;14-03-2026;EUR;D;12,50;NL41BANK0000000002;Speelgoedwinkel;14-03-2026;Betaalpas;Duplo;;;;;;14-03-2026
+NL27KNAB0000000001;15-03-2026;EUR;C;1.234,56;NL14BANK0000000003;Gastouderbureau;15-03-2026;Overboeking;"Uitbetaling februari; kind";;;;;;15-03-2026
+NL27KNAB0000000001;15-03-2026;EUR;D;3,20;;Bakker;15-03-2026;Betaalpas;Brood;;;;;;15-03-2026
+NL27KNAB0000000001;15-03-2026;EUR;D;3,20;;Bakker;15-03-2026;Betaalpas;Brood;;;;;;15-03-2026
 `;
 const ING = `"Datum","Naam / Omschrijving","Rekening","Tegenrekening","Code","Af Bij","Bedrag (EUR)","Mutatiesoort","Mededelingen"
-"20260301","Supermarkt","NL00INGB0000000009","","BA","Af","25,10","Betaalautomaat","Fruit"
+"20260301","Supermarkt","NL06INGB0000000009","","BA","Af","25,10","Betaalautomaat","Fruit"
 `;
 const RABO = `"IBAN/BBAN","Munt","BIC","Volgnr","Datum","Rentedatum","Bedrag","Saldo na trn","Tegenrekening IBAN/BBAN","Naam tegenpartij","Omschrijving-1","Omschrijving-2","Omschrijving-3"
-"NL00RABO0000000008","EUR","RABONL2U","000000000000000001","2026-04-02","2026-04-02","-7,95","+100,00","","Boekhandel","Boek","over","spelen"
+"NL08RABO0000000008","EUR","RABONL2U","000000000000000001","2026-04-02","2026-04-02","-7,95","+100,00","","Boekhandel","Boek","over","spelen"
 `;
-const CAMT = `<?xml version="1.0" encoding="UTF-8"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Acct><Id><IBAN>NL00KNAB0000000001</IBAN></Id></Acct>
-<Ntry><Amt Ccy="EUR">45.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2026-05-01</Dt></BookgDt><NtryDtls><TxDtls><RltdPties><Cdtr><Nm>Verzekeraar &amp; Co</Nm></Cdtr><CdtrAcct><Id><IBAN>NL00BANK0000000004</IBAN></Id></CdtrAcct></RltdPties><RmtInf><Ustrd>Premie mei</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+const CAMT = `<?xml version="1.0" encoding="UTF-8"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Acct><Id><IBAN>NL27KNAB0000000001</IBAN></Id></Acct>
+<Ntry><Amt Ccy="EUR">45.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2026-05-01</Dt></BookgDt><NtryDtls><TxDtls><RltdPties><Cdtr><Nm>Verzekeraar &amp; Co</Nm></Cdtr><CdtrAcct><Id><IBAN>NL84BANK0000000004</IBAN></Id></CdtrAcct></RltdPties><RmtInf><Ustrd>Premie mei</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
 <Ntry><Amt Ccy="EUR">100.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2026-05-02</Dt></BookgDt><NtryDtls><TxDtls><RltdPties><Dbtr><Nm>Bureau</Nm></Dbtr></RltdPties><RmtInf><Ustrd>April</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
 </Stmt></BkToCstmrStmt></Document>`;
 
@@ -57,10 +57,10 @@ test('afschriften inlezen: Knab, ING, Rabobank en CAMT.053', () => {
   assert.equal(parseDate('20260301'), '2026-03-01'); assert.equal(parseDate('1-3-2026'), '2026-03-01'); assert.equal(parseDate('2026-03-01'), '2026-03-01'); assert.equal(parseDate('maart'), null);
   const k = parseStatement(KNAB);
   assert.deepEqual(k.map((r) => [r.date, r.amount, r.counterparty, r.description]), [['2026-03-14', -12.5, 'Speelgoedwinkel', 'Duplo'], ['2026-03-15', 1234.56, 'Gastouderbureau', 'Uitbetaling februari; kind'], ['2026-03-15', -3.2, 'Bakker', 'Brood'], ['2026-03-15', -3.2, 'Bakker', 'Brood']]);
-  assert.equal(k[0].ownIban, 'NL00KNAB0000000001'); assert.equal(k[0].counterIban, 'NL00BANK0000000002');
-  assert.deepEqual(parseStatement(ING).map((r) => [r.date, r.amount, r.counterparty, r.description, r.ownIban]), [['2026-03-01', -25.1, 'Supermarkt', 'Fruit', 'NL00INGB0000000009']]);
+  assert.equal(k[0].ownIban, 'NL27KNAB0000000001'); assert.equal(k[0].counterIban, 'NL41BANK0000000002');
+  assert.deepEqual(parseStatement(ING).map((r) => [r.date, r.amount, r.counterparty, r.description, r.ownIban]), [['2026-03-01', -25.1, 'Supermarkt', 'Fruit', 'NL06INGB0000000009']]);
   assert.deepEqual(parseStatement(RABO).map((r) => [r.date, r.amount, r.counterparty, r.description]), [['2026-04-02', -7.95, 'Boekhandel', 'Boek over spelen']]);
-  assert.deepEqual(parseStatement(CAMT).map((r) => [r.date, r.amount, r.counterparty, r.counterIban, r.description, r.ownIban]), [['2026-05-01', -45, 'Verzekeraar & Co', 'NL00BANK0000000004', 'Premie mei', 'NL00KNAB0000000001'], ['2026-05-02', 100, 'Bureau', '', 'April', 'NL00KNAB0000000001']]);
+  assert.deepEqual(parseStatement(CAMT).map((r) => [r.date, r.amount, r.counterparty, r.counterIban, r.description, r.ownIban]), [['2026-05-01', -45, 'Verzekeraar & Co', 'NL84BANK0000000004', 'Premie mei', 'NL27KNAB0000000001'], ['2026-05-02', 100, 'Bureau', '', 'April', 'NL27KNAB0000000001']]);
   assert.throws(() => parseStatement('a;b\n1;2\n'), /datum en bedrag/);
 });
 
@@ -70,8 +70,17 @@ test('rekeningen, importeren zonder dubbelen, aan/uit, soort, koppelen en verwij
   await assert.rejects(run(b.createBankAccount, beheerder('banka', []), { body: { name: 'x', kind: 'zakelijk' } }), (e) => e.status === 403 && e.extra.code === 'module_off');
   await assert.rejects(run(b.createBankAccount, u, { body: { name: 'Knab', kind: 'privé' } }), { status: 400 });
   await assert.rejects(run(b.createBankAccount, u, { body: { name: 'Knab', kind: 'gemengd', iban: 'geen iban' } }), { status: 400 });
-  const gem = (await run(b.createBankAccount, u, { body: { name: 'Knab', kind: 'gemengd', iban: 'nl00 knab 0000 0000 01' } })).jsonBody;
-  assert.equal(gem.iban, 'NL00KNAB0000000001');
+  // IBAN-controle (mod 97): een getypt cijfer verkeerd wordt geweigerd, net als een Nederlands IBAN met een verkeerde lengte.
+  assert.equal(b.ibanOk('NL91ABNA0417164300'), true);
+  await assert.rejects(run(b.createBankAccount, u, { body: { name: 'Knab', kind: 'gemengd', iban: 'NL91ABNA0417164301' } }), (e) => e.status === 400 && /controlegetal/.test(e.message));
+  await assert.rejects(run(b.createBankAccount, u, { body: { name: 'Knab', kind: 'gemengd', iban: 'NL91ABNA041716430' } }), (e) => e.status === 400 && /18 tekens/.test(e.message));
+  // Een rekeningnummer zonder IBAN (spaarrekening) mag ook; met rare tekens niet.
+  const spaar = (await run(b.createBankAccount, u, { body: { name: 'Spaar', kind: 'zakelijk', iban: '1234 5678' } })).jsonBody;
+  assert.equal(spaar.iban, '12345678');
+  await assert.rejects(run(b.createBankAccount, u, { body: { name: 'Spaar', kind: 'zakelijk', iban: '12/34' } }), { status: 400 });
+  await run(b.deleteBankAccount, u, { params: { id: spaar.id } });
+  const gem = (await run(b.createBankAccount, u, { body: { name: 'Knab', kind: 'gemengd', iban: 'nl27 knab 0000 0000 01' } })).jsonBody;
+  assert.equal(gem.iban, 'NL27KNAB0000000001');
   const zak = (await run(b.createBankAccount, u, { body: { name: 'ING zakelijk', kind: 'zakelijk' } })).jsonBody;
   // verkeerde rekening
   await assert.rejects(run(b.importBank, u, { body: { accountId: gem.id, content: ING } }), (e) => e.status === 400 && /niet van Knab/.test(e.message));
@@ -120,7 +129,7 @@ test('bijschrijvingen verdelen over kinderen en maanden, of overslaan', async ()
   const repo = base.forInstance('bankc');
   await repo.saveChild({ id: 'kida', name: 'Anna', firstName: 'Anna', lastName: '', birthDate: '2024-01-01', parents: ['', ''], contracts: [], holidays: [] });
   await repo.saveChild({ id: 'kidb', name: 'Bas', firstName: 'Bas', lastName: '', birthDate: '2024-01-01', parents: ['', ''], contracts: [], holidays: [] });
-  const acc = (await run(b.createBankAccount, u, { body: { name: 'Knab', kind: 'zakelijk', iban: 'NL00KNAB0000000001' } })).jsonBody;
+  const acc = (await run(b.createBankAccount, u, { body: { name: 'Knab', kind: 'zakelijk', iban: 'NL27KNAB0000000001' } })).jsonBody;
   await run(b.importBank, u, { body: { accountId: acc.id, content: KNAB } });
   const txs = (await run(b.listBankTransactions, u)).jsonBody.transactions;
   const pay = txs.find((t) => t.amount > 0), out = txs.find((t) => t.amount < 0);
@@ -141,4 +150,43 @@ test('bijschrijvingen verdelen over kinderen en maanden, of overslaan', async ()
   assert.deepEqual([(await repo.getBankTx(pay.id)).ignore, (await repo.getBankTx(pay.id)).allocations], [true, []]);
   assert.equal((await put({ allocations: [{ childId: 'kidb', month: '2026-03', amount: 10 }] })).jsonBody.ignore, false);
   await assert.rejects(run(b.updateBankTransaction, gebruiker('bankc'), { params: { id: pay.id }, body: { ignore: true } }), { status: 403 });
+});
+
+// Zoals de echte Knab-export (december 2026): CreditDebet voluit, bedragen zonder of met één decimaal, geen kolom Adres. Verzonnen gegevens.
+const KNAB2 = (lines) => `Rekeningnummer;Transactiedatum;Valutacode;CreditDebet;Bedrag;Tegenrekeningnummer;Tegenrekeninghouder;Valutadatum;Betaalwijze;Omschrijving;Type betaling;Machtigingsnummer;Incassant ID;Referentie;Boekdatum
+${lines.join('\n')}
+`;
+test('echte Knab-export: Afschrijvingen en Bijschrijvingen; leren van eerdere regels en eigen rekeningen', async () => {
+  const csv = KNAB2([
+    'NL48KNAB0000000011;21-10-2026;EUR;Afschrijvingen;27,99; ;Winkel 105;21-10-2026;Betaalautomaat;Plaats 21-10-2026 16:53 Pas: 0000;;;;REF1;21-10-2026',
+    'NL48KNAB0000000011;16-10-2026;EUR;Afschrijvingen;349,3;NL62BANK0000000012;Gezamenlijke rekening;16-10-2026;Overboeking;september 2026;;;;REF2;16-10-2026',
+    'NL48KNAB0000000011;16-10-2026;EUR;Afschrijvingen;100;87654321;Spaarrekening;16-10-2026;Overboeking;reservering;;;;REF3;16-10-2026',
+    'NL48KNAB0000000011;13-10-2026;EUR;Afschrijvingen;15,98;NL08BANK0000000014;Webwinkel;14-10-2026;iDEAL;Webwinkel 123;;;;REF4;13-10-2026',
+    'NL48KNAB0000000011;05-10-2026;EUR;Bijschrijvingen;501,35;NL78BANK0000000015;Gastouderbureau Test;05-10-2026;Ontvangen betaling;B26.00089 sep 2026/APPEL, 20261005;;;;REF5;05-10-2026']);
+  assert.deepEqual(parseStatement(csv).map((r) => [r.date, r.amount, r.counterIban]), [['2026-10-21', -27.99, ''], ['2026-10-16', -349.3, 'NL62BANK0000000012'], ['2026-10-16', -100, '87654321'], ['2026-10-13', -15.98, 'NL08BANK0000000014'], ['2026-10-05', 501.35, 'NL78BANK0000000015']]);
+  const u = beheerder('bankk');
+  const acc = (await run(b.createBankAccount, u, { body: { name: 'Knab', kind: 'zakelijk', iban: 'NL48KNAB0000000011' } })).jsonBody;
+  await run(b.createBankAccount, u, { body: { name: 'Spaar', kind: 'zakelijk', iban: '87654321' } });
+  assert.equal((await run(b.importBank, u, { body: { accountId: acc.id, content: csv } })).jsonBody.added, 5);
+  let txs = (await run(b.listBankTransactions, u, { query: {} })).jsonBody.transactions;
+  const by = (party, list = txs) => list.find((t) => t.counterparty === party);
+  assert.equal(by('Spaarrekening').include, false);   // naar een eigen rekening: geen kosten
+  assert.equal(by('Gezamenlijke rekening').include, true);
+  // De gebruiker zet de privé-overboeking uit en kiest een soort bij de webwinkel; de volgende maand gaat dat vanzelf.
+  await run(b.updateBankTransaction, u, { params: { id: by('Gezamenlijke rekening').id }, body: { include: false } });
+  await run(b.updateBankTransaction, u, { params: { id: by('Webwinkel').id }, body: { category: 'speelgoed' } });
+  await run(b.importBank, u, { body: { accountId: acc.id, content: KNAB2([
+    'NL48KNAB0000000011;16-11-2026;EUR;Afschrijvingen;500;NL62BANK0000000012;Gezamenlijke rekening;16-11-2026;Overboeking;oktober 2026;;;;REF6;16-11-2026',
+    'NL48KNAB0000000011;17-11-2026;EUR;Afschrijvingen;9,99;NL08BANK0000000014;Webwinkel;17-11-2026;iDEAL;Webwinkel 456;;;;REF7;17-11-2026']) } });
+  txs = (await run(b.listBankTransactions, u, { query: { year: '2026' } })).jsonBody.transactions.filter((t) => t.date.startsWith('2026-11'));
+  assert.deepEqual([by('Gezamenlijke rekening', txs).include, by('Webwinkel', txs).include, by('Webwinkel', txs).category], [false, true, 'speelgoed']);
+  // Privé-opname als soort: wordt ook geleerd; kan niet bij een kostenpost horen.
+  const gez = by('Gezamenlijke rekening', txs);
+  await run(b.updateBankTransaction, u, { params: { id: gez.id }, body: { include: true, category: 'prive' } });
+  const cost = (await run(require('../src/costs').createCost, u, { body: { date: '2026-11-16', amount: 500, category: 'overig', description: 'x' } })).jsonBody;
+  await assert.rejects(run(b.updateBankTransaction, u, { params: { id: gez.id }, body: { costId: cost.id } }), (e) => e.status === 400 && /privé-opname/i.test(e.message));
+  await assert.rejects(run(b.updateBankTransaction, u, { params: { id: gez.id }, body: { category: 'loon' } }), { status: 400 });
+  await run(b.importBank, u, { body: { accountId: acc.id, content: KNAB2(['NL48KNAB0000000011;16-12-2026;EUR;Afschrijvingen;450;NL62BANK0000000012;Gezamenlijke rekening;16-12-2026;Overboeking;november 2026;;;;REF8;16-12-2026']) } });
+  const dec = (await run(b.listBankTransactions, u, { query: { year: '2026' } })).jsonBody.transactions.find((t) => t.date === '2026-12-16');
+  assert.deepEqual([dec.category, dec.include], ['prive', true]);
 });

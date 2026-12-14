@@ -509,7 +509,7 @@
         <div class="wide"><button class="btn" type="button" id="btxGo">Importeren</button></div>
       </div>
       <div class="ok" id="btxOk"></div><div class="err" id="btxErr"></div>
-      <p class="hint">Afgeschreven regels die meetellen, tellen in het jaaroverzicht als kosten. Hoort een regel bij een kostenpost die je al hebt ingevoerd, koppel hem dan: dan telt alleen die kostenpost. Bijgeschreven regels staan erbij, maar de opbrengst komt uit de uren. Hetzelfde afschrift nog eens importeren voegt niets dubbel toe; een verwijderde regel komt dan wel terug.</p>
+      <p class="hint">Afgeschreven regels die meetellen, tellen in het jaaroverzicht als kosten. Hoort een regel bij een kostenpost die je al hebt ingevoerd, koppel hem dan: dan telt alleen die kostenpost. Bijgeschreven regels staan erbij, maar de opbrengst komt uit de uren. <strong>Privé-opnames</strong> (geld naar je privérekening, je 'loon') zijn geen kosten: kies bij de regel de soort <em>Privé-opname</em>; ze staan dan apart in het jaaroverzicht. De app onthoudt de soort en <em>telt mee</em> per tegenrekening en doet het bij de volgende import vanzelf. Overboekingen naar een rekening die hieronder staat (zoals een spaarrekening), tellen niet mee. Bij Knab: exporteer via internetbankieren in de browser als CSV (een pdf-afschrift kan de app niet lezen). Hetzelfde afschrift nog eens importeren voegt niets dubbel toe; een verwijderde regel komt dan wel terug.</p>
       <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:6px 0">
         <select id="btxFilterAcc" style="max-width:220px"></select>
         <label style="display:flex;gap:6px;align-items:center;margin:0;width:auto;white-space:nowrap"><input type="checkbox" id="btxOnlyOut" checked> Alleen afgeschreven</label>
@@ -531,12 +531,12 @@
       <div id="bankList"></div>
       <form id="bankForm" class="grid2" style="margin-top:10px">
         <div><label for="bankName">Naam</label><input type="text" id="bankName" maxlength="60" placeholder="Bijvoorbeeld Knab" required></div>
-        <div><label for="bankIban">IBAN (optioneel)</label><input type="text" id="bankIban" maxlength="40"></div>
+        <div><label for="bankIban">IBAN of rekeningnummer (optioneel)</label><input type="text" id="bankIban" maxlength="40"></div>
         <div class="wide"><label for="bankKind">Soort rekening</label><select id="bankKind"><option value="zakelijk">Zakelijk: alleen voor de opvang, elke regel telt mee</option><option value="gemengd">Gemengd: ook privé, je kiest zelf welke regels meetellen</option></select></div>
         <div class="wide" style="display:flex;gap:6px"><button class="btn" id="bankSave">Rekening toevoegen</button><button class="btn secondary" type="button" id="bankCancel" hidden>Annuleren</button></div>
       </form>
       <div class="err" id="bankErr"></div>
-      <p class="hint">Met een IBAN controleert de import of het afschrift van deze rekening is.</p>
+      <p class="hint">Een IBAN wordt gecontroleerd op tikfouten (het controlegetal), en de import kijkt dan of het afschrift van deze rekening is. Een spaarrekening staat in de export van de bank soms alleen met een nummer (zoals 12345678): dat mag ook. Overboekingen naar een rekening die hier staat, tellen niet als kosten.</p>
     </div>
     <div class="actions noprint"><button class="btn secondary" id="finPrint">Afdrukken</button></div>
   </section>
@@ -3247,6 +3247,8 @@
     }
     if (hasModule('documenten') && can('documents:read')) { const r = await api('GET', 'documents').catch(() => null); if (r) { docs = r.documents; renderNewDocs(); if (!$('tab-documenten').hidden) renderDocs(); } }
   }
+  // Wat niet lukte, met de reden (zoals "het downloaden duurde te lang").
+  const failedText = (list) => (list && list.length ? `Niet gelukt (${list.length}): ${list.slice(0, 8).map((f) => `${f.title} (${f.message})`).join('; ')}${list.length > 8 ? '; …' : ''}. Klik later nog eens; blijft het misgaan, laat het dan weten.` : '');
   function renderDlBox() {
     const ags = pbAgencies();
     $('dlBox').hidden = !ags.length || !can('documents:write');
@@ -3259,7 +3261,8 @@
     ev.target.disabled = true; busy(1);
     try {
       const r = await api('POST', 'portabase/downloads', { agencyId: id });
-      $('dlOk').textContent = `${r.found} documenten gevonden in Portabase: ${r.added} nieuw opgehaald${r.updated ? `, ${r.updated} vervaldatum bijgewerkt` : ''}${r.notFile ? `, ${r.notFile} niet als bestand te downloaden` : ''}.${r.left ? ` Nog ${r.left} te gaan: klik nog een keer.` : ''}`;
+      $('dlOk').textContent = `${r.found} documenten gevonden in Portabase: ${r.added} nieuw opgehaald${r.updated ? `, ${r.updated} vervaldatum bijgewerkt` : ''}.${r.left ? ` Nog ${r.left} te gaan: klik nog een keer.` : ''}`;
+      $('dlErr').textContent = failedText(r.failed);
       await loadDocs();
     } catch (e) { if (!e.noAccess) $('dlErr').textContent = e.message; }
     finally { ev.target.disabled = false; busy(-1); }
@@ -3361,7 +3364,9 @@
       ${anyFuture && future.some((f) => !f) ? `<tr><th>Tot en met nu</th><th class="num">${euro(revNow)}</th><th class="num">${euro(costNow)}</th><th class="num">${euro(revNow - costNow)}</th></tr>` : ''}
       <tr><th>${anyFuture ? `Verwacht ${year}` : `Totaal ${year}`}</th><th class="num">${euro(revAll)}</th><th class="num">${euro(costAll)}</th><th class="num">${euro(revAll - costAll)}</th></tr></table>`;
     const cats = Object.keys(COST_CAT).map((k) => [k, items.filter((c) => c.category === k).reduce((t, c) => t + c.amount, 0)]).filter(([, v]) => v > 0.005);
-    $('yearCats').innerHTML = cats.length ? `<h3 class="subhead">Kosten per soort${anyFuture ? ' (met verwachting)' : ''}</h3><table class="fin-table">${cats.map(([k, v]) => `<tr><th>${esc(COST_CAT[k])}</th><td class="num">${euro(v)}</td></tr>`).join('')}</table>` : '';
+    const priv = privOf(year), privM = months.map((m) => priv.filter((t) => t.date.startsWith(m)).reduce((x, t) => x - t.amount, 0)), privAll = privM.reduce((x, v) => x + v, 0);
+    $('yearCats').innerHTML = (cats.length ? `<h3 class="subhead">Kosten per soort${anyFuture ? ' (met verwachting)' : ''}</h3><table class="fin-table">${cats.map(([k, v]) => `<tr><th>${esc(COST_CAT[k])}</th><td class="num">${euro(v)}</td></tr>`).join('')}</table>` : '')
+      + (priv.length ? `<h3 class="subhead">Privé-opnames ${year}</h3><p class="hint" style="margin:0 0 4px">Geld dat naar privé is gegaan (bankregels met soort <em>Privé-opname</em>). Dit zijn geen kosten en het verandert het resultaat niet; het bedrag kan wel nodig zijn bij de aangifte.</p><table class="fin-table">${privM.map((v, i) => (v > 0.005 ? `<tr><th>${esc(MONTHS_LONG[i])}</th><td class="num">${euro(v)}</td></tr>` : '')).join('')}<tr><th>Totaal ${year}</th><th class="num">${euro(privAll)}</th></tr></table>` : '');
     renderCosts(year, costs.list.filter((c) => c.date.startsWith(`${year}-`)));
     renderBank(year);
     await renderPay(year, seq);
@@ -3397,6 +3402,7 @@
       const r = await api('POST', 'portabase/payouts', { agencyId: id });
       const parts = [`${r.added} nieuw`, r.updated ? `${r.updated} bijgewerkt` : '', r.files ? `${r.files} specificatie${r.files === 1 ? '' : 's'} bij Documenten gezet` : ''].filter(Boolean);
       $('ppOk').textContent = `Opgehaald: ${parts.join(', ')}.${r.partial || r.filesLeft ? ` Nog niet alles (${r.filesLeft ? `${r.filesLeft} specificaties te gaan` : 'nog oudere pagina\'s'}): klik nog een keer.` : ''}`;
+      $('ppErr').textContent = failedText(r.failed);
       await loadPayouts(true);
       if (r.files) loadDocs();
       renderPay(fin.year);
@@ -3561,7 +3567,9 @@
   });
 
   // Bankregels die als kosten tellen: afgeschreven, aan, en niet gekoppeld aan een (nog bestaande) handmatige kostenpost.
-  const bankCosts = (year) => costs.txs.filter((t) => t.date.startsWith(`${year}-`) && t.amount < 0 && t.include && !(t.costId && costs.list.some((c) => c.id === t.costId)));
+  const bankCosts = (year) => costs.txs.filter((t) => t.date.startsWith(`${year}-`) && t.amount < 0 && t.include && t.category !== 'prive' && !(t.costId && costs.list.some((c) => c.id === t.costId)));
+  // Privé-opnames: geld naar de gastouder zelf ('loon'); geen kosten, wel apart in het jaaroverzicht.
+  const privOf = (year) => costs.txs.filter((t) => t.date.startsWith(`${year}-`) && t.amount < 0 && t.category === 'prive');
   const BANK_KIND = { zakelijk: 'zakelijk', gemengd: 'gemengd (ook privé)' };
   function renderBank(year) {
     const edit = can('costs:write'), accName = (id) => (costs.accounts.find((a) => a.id === id) || {}).name || '?';
@@ -3589,7 +3597,7 @@
         return `<tr${t.include ? '' : ' class="off"'}><td><input type="checkbox" data-btxinc="${esc(t.id)}"${t.include ? ' checked' : ''}${dis} aria-label="Telt mee"></td><td style="white-space:nowrap">${nlDate(t.date)}</td>
         <td style="min-width:180px;overflow-wrap:anywhere"><strong>${esc(t.counterparty || '–')}</strong>${t.description ? `<small style="display:block;color:var(--muted)">${esc(t.description)}</small>` : ''}${costs.accounts.length > 1 ? `<small style="display:block;color:var(--muted)">${esc(accName(t.accountId))}</small>` : ''}</td>
         <td class="num" style="white-space:nowrap">${t.amount < 0 ? `− ${euro(-t.amount)}` : `+ ${euro(t.amount)}`}</td>
-        <td>${t.amount < 0 ? `<select data-btxcat="${esc(t.id)}"${dis || (linked ? ' disabled title="De soort komt van de gekoppelde kostenpost"' : '')}>${Object.entries(COST_CAT).map(([k, l]) => `<option value="${k}"${k === t.category ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>
+        <td>${t.amount < 0 ? `<select data-btxcat="${esc(t.id)}"${dis || (linked ? ' disabled title="De soort komt van de gekoppelde kostenpost"' : '')}>${Object.entries(COST_CAT).map(([k, l]) => `<option value="${k}"${k === t.category ? ' selected' : ''}>${esc(l)}</option>`).join('')}<option value="prive"${t.category === 'prive' ? ' selected' : ''}>Privé-opname (geen kosten)</option></select>
           <select data-btxlink="${esc(t.id)}"${dis} style="margin-top:4px"><option value="">Geen kostenpost</option>${cands.map((c) => `<option value="${esc(c.id)}"${c.id === t.costId ? ' selected' : ''}>${esc(`${nlDate(c.date)} ${c.description} (${euro(c.amount)})`)}</option>`).join('')}</select>` : '<small style="color:var(--muted)">bijgeschreven</small>'}</td>
         <td>${edit ? `<button class="link" type="button" data-btxdel="${esc(t.id)}" title="Verwijderen">✕</button>` : ''}</td></tr>`;
       }).join('')}<tr><th colspan="3">Afgeschreven en telt mee</th><th class="num">${euro(tot)}</th><th colspan="2"></th></tr></table>`;
