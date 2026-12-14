@@ -51,11 +51,31 @@ async function listCosts({ user, repo, query }) {
   return { status: 200, jsonBody: { costs: list, categories: CATEGORIES } };
 }
 
+// Een bon van iets dat al als afschrijving is geïmporteerd: koppel de nieuwe kostenpost meteen aan die bankregel (zelfde regel als bij de
+// import, zie importBank: precies hetzelfde bedrag, de afschrijving 3 dagen vóór tot 14 dagen na de bon, de dichtstbijzijnde; bij gelijke
+// afstand een afschrijving ná de bon). Zo telt de uitgave niet dubbel. Niet als de kostenpost al voor een bepaalde regel is (bon achteraf).
+async function linkToBank(repo, cost) {
+  const txs = await repo.listBankTx();
+  let best = null;
+  for (const t of txs) {
+    if (t.costId || t.amount >= 0 || t.category === 'prive' || Math.abs(cost.amount + t.amount) > 0.005) continue;
+    const d = Math.round((Date.parse(t.date) - Date.parse(cost.date)) / 86400000);
+    if (d < -3 || d > 14) continue;
+    const score = Math.abs(d) + (d < 0 ? 0.5 : 0);
+    if (!best || score < best.score) best = { t, score };
+  }
+  if (!best) return null;
+  const next = { ...best.t, costId: cost.id, category: cost.category, include: true };
+  await repo.saveBankTxs([next]);
+  return next;
+}
+
 async function createCost({ user, repo, body, now = new Date() }) {
   guard(user, true);
   const cost = { id: crypto.randomBytes(8).toString('hex'), ...(await parseCost(body, repo)), by: user.email, at: now.toISOString() };
   await repo.saveCost(cost);
-  return { status: 201, jsonBody: cost };
+  const tx = body && body.linkBank === false ? null : await linkToBank(repo, cost);
+  return { status: 201, jsonBody: { ...cost, ...(tx ? { bankTx: { id: tx.id, date: tx.date, counterparty: tx.counterparty || '', amount: tx.amount } } : {}) } };
 }
 
 async function updateCost({ user, repo, params, body }) {

@@ -3862,10 +3862,14 @@
           const doc = await api('POST', 'documents', { category: 'bon', title, period: body.date, note: `Kosten: ${COST_CAT[body.category] || body.category}${costs.forTx ? ', bij een bankregel' : ''}`, fileName, file: await fileToBase64(f) });
           docs = [...docs, doc]; body.documentId = doc.id;
         }
-        const saved = costs.edit ? await api('PUT', `costs/${costs.edit}`, body) : await api('POST', 'costs', body);
+        const saved = costs.edit ? await api('PUT', `costs/${costs.edit}`, body) : await api('POST', 'costs', { ...body, linkBank: !costs.forTx });   // nieuw: de server koppelt aan een passende afschrijving
+        costs.linked = saved && saved.bankTx;
         if (costs.forTx && saved && saved.id) await api('PUT', `bank/transactions/${costs.forTx}`, { costId: saved.id });
       }
-      $('costOk').textContent = costs.forTx ? 'Bon opgeslagen en aan de bankregel gekoppeld.' : costs.edit ? 'Opgeslagen.' : `${body.description} is toegevoegd.`;
+      const lt = !repeat && costs.linked;
+      $('costOk').textContent = costs.forTx ? 'Bon opgeslagen en aan de bankregel gekoppeld.' : costs.edit ? 'Opgeslagen.'
+        : lt ? `${body.description} is toegevoegd en gekoppeld aan de bankregel van ${nlDate(lt.date)}${lt.counterparty ? ` (${lt.counterparty})` : ''}.` : `${body.description} is toegevoegd.`;
+      costs.linked = null;
       resetCostForm(); $('costDate').value = keepDate;
       costs.year = null; await renderFin();
     } catch (e) { if (!e.noAccess) $('costErr').textContent = e.message; }

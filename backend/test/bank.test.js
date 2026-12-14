@@ -221,6 +221,14 @@ test('bon vooraf: een nieuwe afschrijving wordt vanzelf aan de kostenpost met he
   assert.equal(by('Winkel 3').costId, null);
   assert.equal(by('Winkel 4').costId, null);   // de bonnen zijn al gekoppeld
   assert.ok(telaat.id);
+  // bon ná de import: de nieuwe kostenpost wordt meteen aan de passende afschrijving gekoppeld (niet aan een regel die al gekoppeld is)
+  const later = (await run(c.createCost, u, { body: { date: '2026-11-05', amount: 23.5, category: 'speelgoed', description: 'Bon later' } })).jsonBody;
+  assert.equal(later.bankTx.id, by('Winkel 4').id);
+  assert.equal((await run(b.listBankTransactions, u, { query: {} })).jsonBody.transactions.find((t) => t.id === by('Winkel 4').id).costId, later.id);
+  const geen = (await run(c.createCost, u, { body: { date: '2026-11-05', amount: 23.5, category: 'speelgoed', description: 'Nog een' } })).jsonBody;
+  assert.equal(geen.bankTx, undefined);   // alle regels van € 23,50 zijn al gekoppeld
+  const los = (await run(c.createCost, u, { body: { date: '2026-10-19', amount: 12, category: 'overig', description: 'Los', linkBank: false } })).jsonBody;
+  assert.equal(los.bankTx, undefined);   // bon achteraf: de app koppelt zelf aan de gekozen regel
   // geen bon nodig: zetten, controleren en leren voor de volgende afschrijving bij dezelfde tegenpartij
   const w3 = by('Winkel 3');
   assert.equal((await run(b.updateBankTransaction, u, { params: { id: w3.id }, body: { noBon: true } })).jsonBody.noBon, true);
