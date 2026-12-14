@@ -132,6 +132,14 @@
   .seg button { flex: 1; padding: 8px 6px; border: 1px solid var(--line); background: transparent; color: var(--ink); font: inherit; font-weight: 600; cursor: pointer; }
   .seg button:first-child { border-radius: 8px 0 0 8px; } .seg button:last-child { border-radius: 0 8px 8px 0; }
   .seg button + button { border-left: 0; }
+  /* Financieel: submenu (alleen met de module Financieel); de kaarten van het gekozen deel staan er, de rest niet. */
+  #finParts { overflow-x: auto; } #finParts button { flex: 1 0 auto; font-size: .88rem; padding: 7px 8px; white-space: nowrap; }
+  @media (max-width: 480px) { #finParts button { font-size: .74rem; padding: 7px 5px; } }
+  #tab-financieel[data-show="opbrengst"] > [data-part]:not([data-part="opbrengst"]) { display: none !important; }
+  #tab-financieel[data-show="jaar"] > [data-part]:not([data-part="jaar"]) { display: none !important; }
+  #tab-financieel[data-show="kosten"] > [data-part]:not([data-part="kosten"]) { display: none !important; }
+  #tab-financieel[data-show="bank"] > [data-part]:not([data-part="bank"]) { display: none !important; }
+  #tab-financieel[data-show="ontvangen"] > [data-part]:not([data-part="ontvangen"]) { display: none !important; }
   .seg button.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
   .caltitle { flex: 1; text-align: center; font-weight: 700; }
   .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: .8rem; color: var(--muted); margin-bottom: 10px; align-items: center; }
@@ -460,14 +468,17 @@
       <button class="btn secondary" id="finNext" aria-label="Volgend jaar">›</button>
       <button class="btn secondary" id="finToday">Dit jaar</button>
     </div>
-    <div class="card">
+    <div class="seg noprint" id="finParts" hidden role="tablist" aria-label="Onderdeel van Financieel">
+      <button type="button" data-finpart="opbrengst">Opbrengst</button><button type="button" data-finpart="jaar">Jaaroverzicht</button><button type="button" data-finpart="kosten">Kosten</button><button type="button" data-finpart="bank">Bank</button><button type="button" data-finpart="ontvangen">Ontvangen</button>
+    </div>
+    <div class="card" data-part="opbrengst">
       <h2 id="finTableTitle"></h2>
       <div class="scrollx" id="finTable"></div>
       <div class="legend noprint" id="finStatusLegend" style="margin-top:8px"></div>
       <div class="warn" id="finWarn"></div>
       <p class="hint" style="margin: 10px 0 0">Bedrag = uren × uurprijs, met de toeslag buiten de openingstijden. <em>Geschreven</em> = ingevulde uren, <em>gepland</em> = vaste tijden voor dagen vanaf vandaag, en voorbije dagen na de laatst geschreven uren van het kind, waarvoor nog niets is ingevuld, en doorbetaalde vakanties, <em>vast</em> = vaste uren per maand. Kinderen zonder uren in dit jaar staan er niet bij.</p>
     </div>
-    <div class="card">
+    <div class="card" data-part="opbrengst">
       <h2 id="finChartTitle"></h2>
       <div class="seg noprint" id="finMode" style="max-width: 360px">
         <button data-fin="kolom" class="active">Kolommen</button>
@@ -477,13 +488,13 @@
       <div id="finChart" style="position: relative"><div class="tip" id="finTip" hidden></div></div>
     </div>
     <!-- Module Financieel plus (alleen beheerder): kosten en jaaroverzicht. -->
-    <div class="card" id="yearCard" hidden>
+    <div class="card" id="yearCard" data-part="jaar" hidden>
       <h2 id="yearTitle"></h2>
       <div class="scrollx" id="yearTable"></div>
       <div id="yearCats"></div>
-      <p class="hint" style="margin: 10px 0 0">Opbrengst = het bedrag uit de tabel hierboven (geschreven, gepland en vast). Maanden na deze maand zijn <em>verwacht</em> (schuin): de geplande opbrengst en de terugkerende kosten. Dit overzicht helpt bij de aangifte inkomstenbelasting, maar is geen belastingadvies: controleer de bedragen met de jaaropgave van het gastouderbureau en vraag bij twijfel een adviseur.</p>
+      <p class="hint" style="margin: 10px 0 0">Opbrengst = het bedrag uit <em>Opbrengst</em> (geschreven, gepland en vast). Maanden na deze maand zijn <em>verwacht</em> (schuin): de geplande opbrengst en de terugkerende kosten. Dit overzicht helpt bij de aangifte inkomstenbelasting, maar is geen belastingadvies: controleer de bedragen met de jaaropgave van het gastouderbureau en vraag bij twijfel een adviseur.</p>
     </div>
-    <form class="card noprint" id="costForm" hidden>
+    <form class="card noprint" id="costForm" data-part="kosten" hidden>
       <h2 id="costFormTitle">Kosten toevoegen</h2>
       <div class="grid2">
         <div><label for="costDate" id="costDateLabel">Datum</label><input type="date" id="costDate" required></div>
@@ -502,11 +513,11 @@
       </div>
       <div class="ok" id="costOk"></div><div class="err" id="costErr"></div>
     </form>
-    <div class="card" id="costCard" hidden>
+    <div class="card" id="costCard" data-part="kosten" hidden>
       <h2 id="costTitle"></h2>
       <div id="costList"></div>
     </div>
-    <div class="card noprint" id="btxCard" hidden>
+    <div class="card noprint" id="btxCard" data-part="bank" hidden>
       <h2 id="btxTitle"></h2>
       <div class="grid2" id="btxImport">
         <div><label for="btxAcc">Rekening</label><select id="btxAcc"></select></div>
@@ -524,14 +535,14 @@
       </div>
       <div class="scrollx" id="btxList"></div>
     </div>
-    <details class="card noprint" id="catCard" hidden>
+    <details class="card noprint" id="catCard" data-part="kosten" hidden>
       <summary><h2 style="display:inline">Soorten kosten</h2></summary>
       <p class="hint">Voeg eigen soorten toe, geef een soort een andere naam (✎) of verberg wat je niet gebruikt. Een verborgen soort staat niet meer in de keuzelijsten; kosten en bankregels die hem al hebben, houden hem. <em>Vergoeding privé-kosten</em> en <em>Overig</em> hebben een eigen betekenis in de app en blijven altijd zichtbaar. Een eigen soort die nergens bij hoort, kun je verwijderen (✕).</p>
       <div id="catList"></div>
       <form id="catForm" style="display:flex;gap:6px;margin-top:8px"><input type="text" id="catNew" maxlength="60" placeholder="Nieuwe soort, bijvoorbeeld Zwemles" aria-label="Nieuwe soort"><button class="btn" id="catAdd">Toevoegen</button></form>
       <div class="err" id="catErr"></div>
     </details>
-    <div class="card noprint" id="payCard" hidden>
+    <div class="card noprint" id="payCard" data-part="ontvangen" hidden>
       <h2 id="payTitle"></h2>
       <p class="hint">Koppel de uitbetalingen van het bureau aan kinderen en maanden. De app stelt een koppeling voor: een bedrag dat past bij wat er voor een kind (of samen voor kinderen uit hetzelfde gezin) nog openstaat, en wat je eerder koppelde bij dezelfde tegenrekening of hetzelfde betalingsnummer. Werkt het bureau met Portabase, haal dan eerst de uitbetalingen op: de app herkent dan het betalingsnummer (zoals B26.01354) in de omschrijving van de bank en weet om welke maand en welk gezin het gaat; de uitbetalingsspecificaties komen bij Documenten. Een betaling kun je ook zelf verdelen, bijvoorbeeld bij een deelbetaling. Is een maand voor een kind helemaal betaald, dan krijgt het de status <em>betaald</em>.</p>
       <div id="ppBox" hidden style="margin:0 0 10px"><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center" id="ppButtons"></div><small id="ppInfo" style="color:var(--muted)"></small><div class="ok" id="ppOk"></div><div class="err" id="ppErr"></div></div>
@@ -540,7 +551,7 @@
       <h3 class="subhead">Ontvangen per kind</h3>
       <div class="scrollx" id="payGrid"></div>
     </div>
-    <div class="card noprint" id="bankCard" hidden>
+    <div class="card noprint" id="bankCard" data-part="bank" hidden>
       <h2>Bankrekeningen</h2>
       <div id="bankList"></div>
       <form id="bankForm" class="grid2" style="margin-top:10px">
@@ -3390,9 +3401,20 @@
     }
     return out;
   }
+  // Submenu van Financieel: Opbrengst (hoort bij de uren) en, met de module Financieel, Jaaroverzicht, Kosten, Bank en Ontvangen.
+  // Zonder de module is er geen submenu en staat alleen de opbrengst er. De keuze blijft bewaard op dit apparaat.
+  let finPart = (() => { try { return localStorage.getItem('finPart') || 'opbrengst'; } catch { return 'opbrengst'; } })();
+  function setFinPart(p) {
+    if (!p) { delete $('tab-financieel').dataset.show; return; }
+    finPart = p; $('tab-financieel').dataset.show = p;
+    document.querySelectorAll('#finParts [data-finpart]').forEach((b) => { b.classList.toggle('active', b.dataset.finpart === p); b.setAttribute('aria-selected', b.dataset.finpart === p); });
+    try { localStorage.setItem('finPart', p); } catch { /* geen opslag: alleen voor nu */ }
+  }
+  $('finParts').addEventListener('click', (ev) => { const p = ev.target.dataset.finpart; if (p) { setFinPart(p); window.scrollTo({ top: 0 }); } });
   // Jaaroverzicht: opbrengst (uit de tabel opbrengst per kind) min kosten, per maand en per soort kosten. Maanden na deze maand zijn een verwachting.
   async function renderYear(year, revenue, nowM, seq) {
     const on = finPlus();
+    $('finParts').hidden = !on; setFinPart(on ? finPart : null);
     ['yearCard', 'costCard', 'catCard', 'btxCard', 'bankCard', 'payCard'].forEach((id) => { $(id).hidden = !on; });
     $('costForm').hidden = !on || !can('costs:write');
     if (!on) return;
@@ -3879,14 +3901,21 @@
     $('costForTx').hidden = !costs.forTx; $('costPrivPaidBox').hidden = !!costs.forTx || !!$('costRepeat').value;
     $('costForTx').textContent = costs.forTx ? `Bij de bankregel van ${nlDate(t.date)}: ${t.counterparty || t.description || ''} (${euro(-t.amount)}). Kies de foto of pdf van de bon.` : '';
     $('costOk').textContent = ''; $('costErr').textContent = '';
+    costs.backTo = 'bank'; setFinPart('kosten');   // het formulier staat bij Kosten; na opslaan of annuleren terug naar Bank
     $('costForm').scrollIntoView({ block: 'nearest' });
   }
   $('costRepeat').addEventListener('change', syncRepeat);
+  const costBack = () => {
+    const b = costs.backTo; costs.backTo = null;
+    if (!b || $('finParts').hidden) return;
+    if (b === 'bank') { $('btxOk').textContent = $('costOk').textContent; $('costOk').textContent = ''; }   // de melding waar je naar terugkeert
+    setFinPart(b); $('btxCard').scrollIntoView({ block: 'start' });
+  };
   function resetCostForm() {
     costs.edit = null; costs.forTx = null; $('costForTx').hidden = true; $('costScan').textContent = ''; $('costRepeat').disabled = false; $('costRepeat').options[0].disabled = false; $('costForm').reset(); syncRepeat();
     $('costFormTitle').textContent = 'Kosten toevoegen'; $('costSave').textContent = 'Toevoegen'; $('costCancel').hidden = true;
   }
-  $('costCancel').onclick = () => { resetCostForm(); $('costErr').textContent = ''; renderFin(); };
+  $('costCancel').onclick = () => { resetCostForm(); $('costErr').textContent = ''; costBack(); renderFin(); };
   $('costForm').addEventListener('submit', async (ev) => {
     ev.preventDefault(); $('costOk').textContent = ''; $('costErr').textContent = '';
     const body = { date: $('costDate').value, amount: $('costAmount').value.trim(), category: $('costCat').value, description: $('costDesc').value, documentId: $('costDoc').value || null, privatePaid: !costs.forTx && $('costPrivPaid').checked };
@@ -3919,11 +3948,12 @@
         : lt ? `${body.description} is toegevoegd en gekoppeld aan de bankregel van ${nlDate(lt.date)}${lt.counterparty ? ` (${lt.counterparty})` : ''}.` : `${body.description} is toegevoegd.`;
       costs.linked = null;
       resetCostForm(); $('costDate').value = keepDate;
-      costs.year = null; await renderFin();
+      costs.year = null; await renderFin(); costBack();
     } catch (e) { if (!e.noAccess) $('costErr').textContent = e.message; }
   });
   $('costList').addEventListener('click', async (ev) => {
     const d = ev.target.dataset;
+    if (d.costedit || d.rcostedit) costs.backTo = null;   // zelf gekozen bij Kosten: daar blijven
     if (d.costbon) { const doc = docs.find((x) => x.id === d.costbon); if (doc) downloadDoc(doc); return; }
     const r = costs.recurring.find((x) => x.id === (d.rcostedit || d.rcostdel));
     if (r && d.rcostedit) {
