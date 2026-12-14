@@ -14,6 +14,8 @@ const LABELS = { speelgoed: 'Speelgoed en materiaal', eten: 'Eten en drinken', u
   verzekering: 'Verzekeringen', communicatie: 'Telefoon en internet', vergoeding: 'Vergoeding privé-kosten (thuiswerk, telefoon, internet)', vervoer: 'Vervoer',
   cadeaus: 'Cadeautjes', bankkosten: 'Bankkosten', website: 'Website en software', overig: 'Overig' };
 const FIXED = ['vergoeding', 'overig'];
+// Soorten van bankregels die geen kosten zijn: privé-opname ('loon') en verrekening (terugbetaling van voorgeschoten kosten).
+const NOT_COSTS = ['prive', 'verrekening'];
 const CUSTOM_KEY = /^eigen_[a-f0-9]{8}$/;
 const catState = async (repo) => { const c = (await repo.getCostCategories()) || {}; return { custom: c.custom || [], hidden: c.hidden || [], labels: c.labels || {} }; };
 // Alle geldige soorten (ook verborgen: bestaande kosten houden hun soort).
@@ -38,7 +40,10 @@ async function parseCost(body, repo) {
   if (description.length > 200) throw bad('De omschrijving is te lang (hoogstens 200 tekens).');
   let documentId = b.documentId === null || b.documentId === undefined || b.documentId === '' ? null : b.documentId;
   if (documentId !== null && (typeof documentId !== 'string' || !ID.test(documentId) || !(await repo.getDocument(documentId)))) throw bad('Kies een document uit de lijst.');
-  return { date: b.date, amount: Math.round(amount * 100) / 100, category: b.category, description, documentId };
+  // privatePaid: met privégeld betaald (voorgeschoten); telt als kosten, en wordt later terugbetaald met een bankregel van soort
+  // 'verrekening' (zie bank.js, settles). Zo'n kostenpost hoort nooit bij een eigen zakelijke afschrijving.
+  if (b.privatePaid !== undefined && typeof b.privatePaid !== 'boolean') throw bad('Geef bij privé betaald ja of nee op.');
+  return { date: b.date, amount: Math.round(amount * 100) / 100, category: b.category, description, documentId, privatePaid: b.privatePaid === true };
 }
 const parseCostId = (id) => { if (typeof id !== 'string' || !ID.test(id)) throw new HttpError(404, 'Kostenpost niet gevonden.'); return id; };
 
@@ -58,7 +63,7 @@ async function linkToBank(repo, cost) {
   const txs = await repo.listBankTx();
   let best = null;
   for (const t of txs) {
-    if (t.costId || t.amount >= 0 || t.category === 'prive' || Math.abs(cost.amount + t.amount) > 0.005) continue;
+    if (t.costId || t.amount >= 0 || NOT_COSTS.includes(t.category) || Math.abs(cost.amount + t.amount) > 0.005) continue;
     const d = Math.round((Date.parse(t.date) - Date.parse(cost.date)) / 86400000);
     if (d < -3 || d > 14) continue;
     const score = Math.abs(d) + (d < 0 ? 0.5 : 0);
@@ -74,7 +79,7 @@ async function createCost({ user, repo, body, now = new Date() }) {
   guard(user, true);
   const cost = { id: crypto.randomBytes(8).toString('hex'), ...(await parseCost(body, repo)), by: user.email, at: now.toISOString() };
   await repo.saveCost(cost);
-  const tx = body && body.linkBank === false ? null : await linkToBank(repo, cost);
+  const tx = (body && body.linkBank === false) || cost.privatePaid ? null : await linkToBank(repo, cost);
   return { status: 201, jsonBody: { ...cost, ...(tx ? { bankTx: { id: tx.id, date: tx.date, counterparty: tx.counterparty || '', amount: tx.amount } } : {}) } };
 }
 
@@ -83,6 +88,9 @@ async function updateCost({ user, repo, params, body }) {
   const cur = await repo.getCost(parseCostId(params.id));
   if (!cur) throw new HttpError(404, 'Kostenpost niet gevonden.');
   const next = { ...cur, ...(await parseCost(body, repo)) };
+  const txs = await repo.listBankTx();
+  if (next.privatePaid && txs.some((t) => t.costId === next.id)) throw bad('Deze kosten horen bij een zakelijke afschrijving; haal die koppeling eerst weg (bij Bankregels).');
+  if (!next.privatePaid && txs.some((t) => (t.settles || []).includes(next.id))) throw bad('Deze kosten zijn al verrekend; haal ze eerst weg bij de verrekening (bij Bankregels).');
   await repo.saveCost(next);
   return { status: 200, jsonBody: next };
 }
@@ -92,8 +100,9 @@ async function deleteCost({ user, repo, params }) {
   const id = parseCostId(params.id);
   await repo.deleteCost(id);
   // Hoorde er een bankregel bij, dan telt die weer zelf mee.
-  const linked = (await repo.listBankTx()).filter((t) => t.costId === id);
-  if (linked.length) await repo.saveBankTxs(linked.map((t) => ({ ...t, costId: null })));
+  // Was hij voorgeschoten en verrekend, dan valt hij uit die verrekening.
+  const linked = (await repo.listBankTx()).filter((t) => t.costId === id || (t.settles || []).includes(id));
+  if (linked.length) await repo.saveBankTxs(linked.map((t) => ({ ...t, costId: t.costId === id ? null : t.costId, ...(t.settles ? { settles: t.settles.filter((x) => x !== id) } : {}) })));
   return { status: 204 };
 }
 
@@ -104,7 +113,7 @@ async function deleteCost({ user, repo, params }) {
 const INTERVALS = ['maand', 'kwartaal', 'jaar', 'werkdag'];
 async function parseRecurring(body, repo) {
   const b = body || {};
-  const { date, ...rest } = await parseCost({ ...b, date: b.start }, repo);
+  const { date, privatePaid, ...rest } = await parseCost({ ...b, date: b.start, privatePaid: undefined }, repo);   // voorgeschoten: alleen losse kosten
   if (!INTERVALS.includes(b.interval)) throw bad('Kies hoe vaak de kosten terugkomen.');
   const end = b.end === null || b.end === undefined || b.end === '' ? null : b.end;
   if (end !== null && (typeof end !== 'string' || !DATE.test(end))) throw bad('Geef een geldige einddatum op.');
@@ -204,4 +213,4 @@ async function deleteCostCategory({ user, repo, params }) {
   return { status: 200, jsonBody: { categories: await categoryList(repo) } };
 }
 
-module.exports = { COST_CATEGORIES: CATEGORIES, categoryKeys, listCostCategories, createCostCategory, updateCostCategory, deleteCostCategory, listCosts, createCost, updateCost, deleteCost, listRecurringCosts, createRecurringCost, updateRecurringCost, deleteRecurringCost };
+module.exports = { NOT_COSTS, COST_CATEGORIES: CATEGORIES, categoryKeys, listCostCategories, createCostCategory, updateCostCategory, deleteCostCategory, listCosts, createCost, updateCost, deleteCost, listRecurringCosts, createRecurringCost, updateRecurringCost, deleteRecurringCost };

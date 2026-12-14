@@ -236,3 +236,36 @@ test('bon vooraf: een nieuwe afschrijving wordt vanzelf aan de kostenpost met he
   await run(b.importBank, u, { body: { accountId: acc.id, content: KNAB2(['NL48KNAB0000000011;20-11-2026;EUR;Afschrijvingen;12; ;Winkel 3;20-11-2026;Betaalautomaat;Pas 5;;;;B5;20-11-2026']) } });
   assert.equal((await run(b.listBankTransactions, u, { query: {} })).jsonBody.transactions.find((t) => t.date === '2026-11-20').noBon, true);
 });
+
+test('privé betaalde bonnen (voorgeschoten) verrekenen met een overboeking', async () => {
+  const u = beheerder('bankpriv');
+  const acc = (await run(b.createBankAccount, u, { body: { name: 'Knab', kind: 'zakelijk', iban: 'NL48KNAB0000000011' } })).jsonBody;
+  const cost = (body) => run(c.createCost, u, { body: { category: 'speelgoed', description: 'Bon', ...body } }).then((r) => r.jsonBody);
+  await run(b.importBank, u, { body: { accountId: acc.id, content: KNAB2([
+    'NL48KNAB0000000011;03-11-2026;EUR;Afschrijvingen;12,50; ;Winkel;03-11-2026;Betaalautomaat;Pas;;;;P1;03-11-2026',
+    'NL48KNAB0000000011;20-11-2026;EUR;Afschrijvingen;20; ;Eigen privérekening;20-11-2026;Overboeking;voorgeschoten bonnen;;;;P2;20-11-2026']) } });
+  const txs = async () => (await run(b.listBankTransactions, u, { query: {} })).jsonBody.transactions;
+  const tx = async (p) => (await txs()).find((t) => t.counterparty === p);
+  // een privé betaalde bon wordt niet aan de zakelijke afschrijving van hetzelfde bedrag gekoppeld
+  const a = await cost({ date: '2026-11-02', amount: 12.5, privatePaid: true });
+  assert.deepEqual([a.privatePaid, a.bankTx], [true, undefined]);
+  assert.equal((await tx('Winkel')).costId, null);
+  await assert.rejects(run(b.updateBankTransaction, u, { params: { id: (await tx('Winkel')).id }, body: { costId: a.id } }), (e) => e.status === 400 && /Verrekening/.test(e.message));
+  const bb = await cost({ date: '2026-11-10', amount: 7.5, privatePaid: true });
+  const gewoon = await cost({ date: '2026-11-10', amount: 1, description: 'Gewoon', linkBank: false });
+  const terug = (await tx('Eigen privérekening')).id;
+  await assert.rejects(run(b.updateBankTransaction, u, { params: { id: terug }, body: { settles: [gewoon.id] } }), (e) => e.status === 400 && /privé betaald/.test(e.message));
+  const big = await cost({ date: '2026-11-11', amount: 5, privatePaid: true });
+  await assert.rejects(run(b.updateBankTransaction, u, { params: { id: terug }, body: { settles: [a.id, bb.id, big.id] } }), (e) => e.status === 400 && /meer dan de overboeking/.test(e.message));
+  const s = (await run(b.updateBankTransaction, u, { params: { id: terug }, body: { settles: [a.id, bb.id] } })).jsonBody;
+  assert.deepEqual([s.category, s.settles], ['verrekening', [a.id, bb.id]]);
+  // dezelfde bon niet twee keer; een verrekende bon kan niet ineens 'niet privé' worden
+  await assert.rejects(run(b.updateBankTransaction, u, { params: { id: (await tx('Winkel')).id }, body: { category: 'verrekening', settles: [a.id] } }), (e) => e.status === 400 && /al met een andere/.test(e.message));
+  await assert.rejects(run(c.updateCost, u, { params: { id: a.id }, body: { date: '2026-11-02', amount: 12.5, category: 'speelgoed', description: 'Bon', privatePaid: false } }), { status: 400 });
+  // bon verwijderen: valt uit de verrekening; andere soort kiezen: de bonnen staan weer open
+  await run(c.deleteCost, u, { params: { id: bb.id } });
+  assert.deepEqual((await tx('Eigen privérekening')).settles, [a.id]);
+  assert.deepEqual((await run(b.updateBankTransaction, u, { params: { id: terug }, body: { category: 'prive' } })).jsonBody.settles, []);
+  // terugkerende kosten kennen geen privé betaald (daarvoor is de vaste verdeling)
+  assert.equal((await run(c.createRecurringCost, u, { body: { start: '2026-01-01', interval: 'maand', amount: 5, category: 'overig', description: 'x', privatePaid: true } })).jsonBody.privatePaid, undefined);
+});

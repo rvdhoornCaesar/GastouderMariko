@@ -496,6 +496,7 @@
         <div id="costPrivBox" hidden style="display:flex;align-items:end"><label style="display:flex;gap:6px;align-items:center;margin:0 0 8px;width:auto"><input type="checkbox" id="costPrivate"> Privé betaald (de opvang vergoedt het zakelijke deel)</label></div>
         <div class="wide" id="costFileBox"><label for="costFile">Foto of pdf van de bon (optioneel)</label><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><button class="btn secondary small" type="button" id="costCamBtn">📷 Foto maken</button><input type="file" id="costCam" accept="image/*" capture="environment" hidden><input type="file" id="costFile" accept="image/*,application/pdf,.pdf,.heic" style="flex:1;min-width:180px"></div><small class="hint" id="costScan" style="display:block"></small></div>
         <div class="wide" id="costDocBox"><label for="costDoc">Of een bon of factuur die al in Documenten staat</label><select id="costDoc"></select></div>
+        <div class="wide" id="costPrivPaidBox"><label style="display:flex;gap:6px;align-items:center;margin:0;width:auto;font-weight:normal"><input type="checkbox" id="costPrivPaid"> Privé betaald (voorgeschoten, nog verrekenen)</label></div>
         <div class="wide hint" id="costForTx" hidden></div>
         <div class="wide" style="display:flex;gap:6px"><button class="btn" id="costSave">Toevoegen</button><button class="btn secondary" type="button" id="costCancel" hidden>Annuleren</button></div>
       </div>
@@ -3414,11 +3415,20 @@
     const cats = Object.keys(COST_CAT).map((k) => [k, items.filter((c) => c.category === k).reduce((t, c) => t + c.amount, 0)]).filter(([, v]) => v > 0.005);
     const priv = privOf(year), privM = months.map((m) => priv.filter((t) => t.date.startsWith(m)).reduce((x, t) => x - t.amount, 0)), privAll = privM.reduce((x, v) => x + v, 0);
     const verg = vergRows(year, months);
+    // Voorgeschoten kosten (privé betaalde bonnen): wat in dit jaar is voorgeschoten, wat daarvan is terugbetaald, en wat er aan het eind
+    // van het jaar (of nu) nog openstaat (een schuld van de opvang aan de gastouder).
+    const sbY = settledBy(), endY = `${year}-12-31`, advY = costs.list.filter((c) => c.privatePaid && c.date.startsWith(`${year}-`));
+    const openY = costs.list.filter((c) => c.privatePaid && c.date <= endY && !(sbY.has(c.id) && sbY.get(c.id).date <= endY)).sort((a, b) => a.date.localeCompare(b.date));
+    const advSum = advY.reduce((x, c) => x + c.amount, 0), paidSum = advY.filter((c) => sbY.has(c.id)).reduce((x, c) => x + c.amount, 0), openSum = openY.reduce((x, c) => x + c.amount, 0);
     $('yearCats').innerHTML = (cats.length ? `<h3 class="subhead">Kosten per soort${anyFuture ? ' (met verwachting)' : ''}</h3><table class="fin-table">${cats.map(([k, v]) => `<tr><th>${esc(COST_CAT[k])}</th><td class="num">${euro(v)}</td></tr>`).join('')}</table>` : '')
       + (priv.length ? `<h3 class="subhead">Privé-opnames ${year}</h3><p class="hint" style="margin:0 0 4px">Geld dat naar privé is gegaan (bankregels met soort <em>Privé-opname</em>). Dit zijn geen kosten en het verandert het resultaat niet; het bedrag kan wel nodig zijn bij de aangifte.</p><table class="fin-table">${privM.map((v, i) => (v > 0.005 ? `<tr><th>${esc(MONTHS_LONG[i])}</th><td class="num">${euro(v)}</td></tr>` : '')).join('')}<tr><th>Totaal ${year}</th><th class="num">${euro(privAll)}</th></tr></table>` : '')
       + (verg ? `<h3 class="subhead">Vergoeding privé-kosten ${year}</h3><p class="hint" style="margin:0 0 4px">Berekend: het zakelijke deel van de terugkerende kosten die <em>privé betaald</em> zijn. Overgemaakt: bankregels met soort <em>Vergoeding privé-kosten</em>, in de maand die in de omschrijving staat (anders de maand van de overboeking). In dit jaar tellen die overboekingen niet nog eens als kosten; de berekende vergoeding zit al in de kosten.${verg.perDay ? ' Gewerkte dagen: dagen met geschreven uren (en voor latere dagen de geplande uren) van minstens één kind.' : ''}</p>
         <table class="fin-table"><tr><th>Maand</th>${verg.perDay ? '<th class="num">Gewerkte dagen</th>' : ''}<th class="num">Berekend</th><th class="num">Overgemaakt</th><th class="num">Verschil</th></tr>${verg.rows.map((x, i) => (x.calc > 0.005 || x.paid > 0.005 ? `<tr${future[i] ? ' class="future" title="Verwacht"' : ''}><th>${esc(MONTHS_LONG[i])}</th>${verg.perDay ? `<td class="num">${x.days || '–'}</td>` : ''}<td class="num">${euro(x.calc)}</td><td class="num">${x.paid > 0.005 ? euro(x.paid) : '–'}</td><td class="num">${future[i] && x.paid < 0.005 ? '' : Math.abs(x.paid - x.calc) < 0.005 ? '✓' : signed(x.paid - x.calc)}</td></tr>` : '')).join('')}
         <tr><th>Totaal ${year}</th>${verg.perDay ? `<th class="num">${verg.rows.reduce((x, r) => x + r.days, 0)}</th>` : ''}<th class="num">${euro(verg.calc)}</th><th class="num">${euro(verg.paid)}</th><th class="num">${Math.abs(verg.paid - verg.calc) < 0.005 ? '✓' : signed(verg.paid - verg.calc)}</th></tr></table>` : '');
+    if (advY.length || openY.length) $('yearCats').insertAdjacentHTML('beforeend', `<h3 class="subhead">Voorgeschoten kosten ${year}</h3><p class="hint" style="margin:0 0 4px">Bonnen die privé zijn betaald. Ze tellen als kosten; de terugbetaling (bankregel met soort <em>Verrekening</em>) telt niet nog eens.</p>
+      <table class="fin-table"><tr><th>Voorgeschoten in ${year}</th><td class="num">${euro(advSum)}</td></tr><tr><th>Daarvan terugbetaald</th><td class="num">${euro(paidSum)}</td></tr>
+      <tr><th>Nog te verrekenen ${iso(new Date()) < endY ? 'nu' : `op 31-12-${year}`}</th><th class="num">${euro(openSum)}</th></tr>
+      ${openY.map((c) => `<tr><td style="padding-left:16px">${nlDate(c.date)} ${esc(c.description)}</td><td class="num">${euro(c.amount)}</td></tr>`).join('')}</table>`);
     renderCosts(year, costs.list.filter((c) => c.date.startsWith(`${year}-`)));
     renderCats();
     renderBank(year);
@@ -3648,7 +3658,22 @@
     return { rows, perDay: wd.length > 0, calc: rows.reduce((x, r) => x + r.calc, 0), paid: rows.reduce((x, r) => x + r.paid, 0) };
   }
   // Bankregels die als kosten tellen: afgeschreven, aan, en niet gekoppeld aan een (nog bestaande) handmatige kostenpost.
-  const bankCosts = (year) => { const verg = privPosts(year).length > 0; return costs.txs.filter((t) => t.date.startsWith(`${year}-`) && t.amount < 0 && t.include && t.category !== 'prive' && !(verg && t.category === 'vergoeding') && !(t.costId && costs.list.some((c) => c.id === t.costId))); };
+  // Bankregels die geen kosten zijn: privé-opname ('loon') en verrekening (terugbetaling van voorgeschoten, privé betaalde bonnen).
+  const NOT_COST = ['prive', 'verrekening'];
+  // Voorgeschoten kosten: per kostenpost de overboeking die hem terugbetaalt (of niets: nog te verrekenen).
+  // Voorstel bij een verrekening: de kleinste combinatie open bonnen die precies het bedrag van de overboeking is (oudste eerst).
+  const settleCombo = (free, amount) => {
+    const list = free.slice(0, 14), want = Math.round(amount * 100);
+    let best = null;
+    for (let m = 1; m < 1 << list.length; m++) {
+      let sum = 0, n = 0;
+      for (let i = 0; i < list.length; i++) if (m & (1 << i)) { sum += Math.round(list[i].amount * 100); n++; }
+      if (sum === want && (!best || n < best.n)) best = { m, n };
+    }
+    return best && list.filter((c, i) => best.m & (1 << i));
+  };
+  const settledBy = () => { const m = new Map(); costs.txs.forEach((t) => (t.settles || []).forEach((id) => m.set(id, t))); return m; };
+  const bankCosts = (year) => { const verg = privPosts(year).length > 0; return costs.txs.filter((t) => t.date.startsWith(`${year}-`) && t.amount < 0 && t.include && !NOT_COST.includes(t.category) && !(verg && t.category === 'vergoeding') && !(t.costId && costs.list.some((c) => c.id === t.costId))); };
   // Privé-opnames: geld naar de gastouder zelf ('loon'); geen kosten, wel apart in het jaaroverzicht.
   const privOf = (year) => costs.txs.filter((t) => t.date.startsWith(`${year}-`) && t.amount < 0 && t.category === 'prive');
   const BANK_KIND = { zakelijk: 'zakelijk', gemengd: 'gemengd (ook privé)' };
@@ -3669,27 +3694,35 @@
     const yearCosts = costs.list.filter((c) => c.date.startsWith(`${year}-`));
     // Filter op soort (van de gekoppelde kostenpost, anders van de regel) en op bon (een gekoppelde kostenpost met een document).
     const keepCat = $('btxFilterCat').value;
-    $('btxFilterCat').innerHTML = `<option value="">Alle soorten</option>${(costs.cats || []).map((c) => `<option value="${esc(c.key)}">${esc(c.label)}${c.hidden ? ' (verborgen)' : ''}</option>`).join('')}<option value="prive">Privé-opname</option>`;
+    $('btxFilterCat').innerHTML = `<option value="">Alle soorten</option>${(costs.cats || []).map((c) => `<option value="${esc(c.key)}">${esc(c.label)}${c.hidden ? ' (verborgen)' : ''}</option>`).join('')}<option value="prive">Privé-opname</option><option value="verrekening">Verrekening voorgeschoten kosten</option>`;
     $('btxFilterCat').value = keepCat && [...$('btxFilterCat').options].some((o) => o.value === keepCat) ? keepCat : '';
     const fc = $('btxFilterCat').value, fb = $('btxFilterBon').value;
     const costOfTx = (t) => t.costId && yearCosts.find((c) => c.id === t.costId);
     const catOfTx = (t) => (costOfTx(t) || t).category;
     const hasBon = (t) => { const c = costOfTx(t); return !!(c && c.documentId && docs.some((d) => d.id === c.documentId)); };
     const list = costs.txs.filter((t) => t.date.startsWith(`${year}-`) && (!f || t.accountId === f) && (!out || t.amount < 0) && (!onOnly || t.include)
-      && (!fc || (t.amount < 0 && catOfTx(t) === fc)) && (!fb || (t.amount < 0 && t.category !== 'prive' && (fb === 'met' ? hasBon(t) : fb === 'niet' ? !hasBon(t) && !!t.noBon : !hasBon(t) && !t.noBon))));
+      && (!fc || (t.amount < 0 && catOfTx(t) === fc)) && (!fb || (t.amount < 0 && !NOT_COST.includes(t.category) && (fb === 'met' ? hasBon(t) : fb === 'niet' ? !hasBon(t) && !!t.noBon : !hasBon(t) && !t.noBon))));
     const linkedBy = new Map(costs.txs.filter((t) => t.costId).map((t) => [t.costId, t.id]));
-    const tot = list.filter((t) => t.amount < 0 && t.include && t.category !== 'prive').reduce((s2, t) => s2 - t.amount, 0);
+    const tot = list.filter((t) => t.amount < 0 && t.include && !NOT_COST.includes(t.category)).reduce((s2, t) => s2 - t.amount, 0);
+    const sb = settledBy(), openPriv = costs.list.filter((c) => c.privatePaid);   // alle jaren: een bon van vorig jaar kan dit jaar worden terugbetaald
     const dis = edit ? '' : ' disabled';
     $('btxList').innerHTML = !costs.txs.some((t) => t.date.startsWith(`${year}-`)) ? `<div class="empty">Nog geen bankregels in ${year}.</div>` : !list.length ? '<div class="empty">Geen regels met deze keuze.</div>'
       : `<table class="fin-table btx"><tr><th>Telt mee</th><th>Datum</th><th>Tegenpartij en omschrijving</th><th class="num">Bedrag</th><th>Soort / kostenpost</th><th></th></tr>${list.map((t) => {
-        const cands = yearCosts.filter((c) => !linkedBy.has(c.id) || linkedBy.get(c.id) === t.id).sort((a, b) => Math.abs(a.amount + t.amount) - Math.abs(b.amount + t.amount) || a.date.localeCompare(b.date));
+        const cands = yearCosts.filter((c) => !c.privatePaid && (!linkedBy.has(c.id) || linkedBy.get(c.id) === t.id)).sort((a, b) => Math.abs(a.amount + t.amount) - Math.abs(b.amount + t.amount) || a.date.localeCompare(b.date));
         const linked = t.costId && yearCosts.some((c) => c.id === t.costId);
-        const priv = t.amount < 0 && t.category === 'prive';
-        return `<tr${t.include || priv ? '' : ' class="off"'}><td>${priv ? '<span class="tag" title="Privé-opname: geen kosten, staat apart in het jaaroverzicht">privé</span>' : `<input type="checkbox" data-btxinc="${esc(t.id)}"${t.include ? ' checked' : ''}${dis} aria-label="Telt mee">`}</td><td style="white-space:nowrap">${nlDate(t.date)}</td>
+        const priv = t.amount < 0 && NOT_COST.includes(t.category), settle = t.amount < 0 && t.category === 'verrekening';
+        // Verrekening: welke voorgeschoten bonnen deze overboeking terugbetaalt (open bonnen en de bonnen van deze regel).
+        const mine = t.settles || [], opts = openPriv.filter((c) => !sb.has(c.id) || sb.get(c.id).id === t.id).sort((a, b) => a.date.localeCompare(b.date));
+        const sum = mine.reduce((x, id) => x + ((costs.list.find((c) => c.id === id) || {}).amount || 0), 0), free = opts.filter((c) => !mine.includes(c.id));
+        const pick = mine.length ? null : settleCombo(free, -t.amount);
+        const settleHtml = !settle ? '' : `<div class="settle" style="margin-top:4px;font-size:.85em;min-width:230px">${opts.length ? opts.map((c) => `<label style="display:flex;gap:6px;align-items:baseline;justify-content:flex-start;text-align:left;width:auto;margin:0 0 2px;font-weight:normal"><input type="checkbox" style="width:auto;flex:none;margin:0" data-btxsettle="${esc(t.id)}" value="${esc(c.id)}"${mine.includes(c.id) ? ' checked' : ''}${dis}> <span>${esc(`${nlDate(c.date)} ${c.description}`)} <span style="white-space:nowrap">${euro(c.amount)}</span></span></label>`).join('') : '<small style="color:var(--muted)">Geen voorgeschoten bonnen open.</small>'}
+          ${mine.length ? `<small style="display:block;color:${Math.abs(sum + t.amount) < 0.005 ? 'var(--ok, green)' : 'var(--muted)'}">Verrekend: ${euro(sum)} van ${euro(-t.amount)}${Math.abs(sum + t.amount) < 0.005 ? ' ✓' : ''}</small>` : ''}
+          ${edit && pick ? `<button class="link" type="button" data-btxsuggest="${esc(t.id)}" data-ids="${esc(pick.map((c) => c.id).join(','))}">Voorstel: ${pick.length === free.length && pick.length > 1 ? `alle ${pick.length} open bonnen` : esc(pick.map((c) => c.description).join(' + '))} (${euro(-t.amount)})</button>` : ''}</div>`;
+        return `<tr${t.include || priv ? '' : ' class="off"'}><td>${priv ? (settle ? '<span class="tag" title="Terugbetaling van voorgeschoten kosten: geen kosten (de bonnen tellen al)">verrekening</span>' : '<span class="tag" title="Privé-opname: geen kosten, staat apart in het jaaroverzicht">privé</span>') : `<input type="checkbox" data-btxinc="${esc(t.id)}"${t.include ? ' checked' : ''}${dis} aria-label="Telt mee">`}</td><td style="white-space:nowrap">${nlDate(t.date)}</td>
         <td style="min-width:180px;overflow-wrap:anywhere"><strong>${esc(t.counterparty || '–')}</strong>${t.description ? `<small style="display:block;color:var(--muted)">${esc(t.description)}</small>` : ''}${costs.accounts.length > 1 ? `<small style="display:block;color:var(--muted)">${esc(accName(t.accountId))}</small>` : ''}</td>
         <td class="num" style="white-space:nowrap">${t.amount < 0 ? `− ${euro(-t.amount)}` : `+ ${euro(t.amount)}`}</td>
-        <td>${t.amount < 0 ? `<select data-btxcat="${esc(t.id)}"${dis || (linked ? ' disabled title="De soort komt van de gekoppelde kostenpost"' : '')}>${catOptions(linked ? yearCosts.find((c) => c.id === t.costId).category : t.category)}<option value="prive"${t.category === 'prive' ? ' selected' : ''}>Privé-opname (geen kosten)</option></select>
-          ${cands.length ? `<select data-btxlink="${esc(t.id)}"${dis} style="margin-top:4px" title="Hoort deze regel bij kosten die je zelf hebt ingevoerd (bijvoorbeeld met een bon)? Kies die dan: dan telt alleen de kostenpost."><option value="">${t.costId ? 'Niet koppelen' : 'Niet gekoppeld (telt zelf mee)'}</option>${cands.map((c) => `<option value="${esc(c.id)}"${c.id === t.costId ? ' selected' : ''}>${esc(`${Math.abs(c.amount + t.amount) < 0.005 ? '✓ ' : ''}${nlDate(c.date)} ${c.description} (${euro(c.amount)})`)}</option>`).join('')}</select>` : ''}` : '<small style="color:var(--muted)">bijgeschreven</small>'}</td>
+        <td>${t.amount < 0 ? `<select data-btxcat="${esc(t.id)}"${dis || (linked ? ' disabled title="De soort komt van de gekoppelde kostenpost"' : '')}>${catOptions(linked ? yearCosts.find((c) => c.id === t.costId).category : t.category)}<option value="prive"${t.category === 'prive' ? ' selected' : ''}>Privé-opname (geen kosten)</option><option value="verrekening"${settle ? ' selected' : ''}>Verrekening voorgeschoten kosten (geen kosten)</option></select>
+          ${settleHtml}${cands.length && !priv ? `<select data-btxlink="${esc(t.id)}"${dis} style="margin-top:4px" title="Hoort deze regel bij kosten die je zelf hebt ingevoerd (bijvoorbeeld met een bon)? Kies die dan: dan telt alleen de kostenpost."><option value="">${t.costId ? 'Niet koppelen' : 'Niet gekoppeld (telt zelf mee)'}</option>${cands.map((c) => `<option value="${esc(c.id)}"${c.id === t.costId ? ' selected' : ''}>${esc(`${Math.abs(c.amount + t.amount) < 0.005 ? '✓ ' : ''}${nlDate(c.date)} ${c.description} (${euro(c.amount)})`)}</option>`).join('')}</select>` : ''}` : '<small style="color:var(--muted)">bijgeschreven</small>'}</td>
         <td style="white-space:nowrap">${(() => { const lc = linked && yearCosts.find((c) => c.id === t.costId), bd = lc && lc.documentId && docs.find((x) => x.id === lc.documentId);
           return bd ? `<button class="link" type="button" data-btxbon="${esc(bd.id)}" title="Bon openen: ${esc(bd.title)}">🧾</button>`
             : t.amount >= 0 || priv ? ''
@@ -3715,7 +3748,15 @@
     $('btxGo').disabled = false;
   };
   $('btxList').addEventListener('change', async (ev) => {
-    const d = ev.target.dataset, id = d.btxinc || d.btxcat || d.btxlink;
+    const d = ev.target.dataset;
+    if (d.btxsettle) {
+      const ids = [...$('btxList').querySelectorAll(`[data-btxsettle="${d.btxsettle}"]:checked`)].map((x) => x.value);
+      const r = await guard(() => api('PUT', `bank/transactions/${d.btxsettle}`, { settles: ids }));
+      if (r) costs.txs = costs.txs.map((t) => (t.id === r.id ? r : t)); else ev.target.checked = !ev.target.checked;
+      await renderFin();
+      return;
+    }
+    const id = d.btxinc || d.btxcat || d.btxlink;
     if (!id) return;
     const body = d.btxinc ? { include: ev.target.checked } : d.btxcat ? { category: ev.target.value } : { costId: ev.target.value || null };
     const r = await guard(() => api('PUT', `bank/transactions/${id}`, body));
@@ -3726,6 +3767,12 @@
     const bon = ev.target.dataset.btxbon, addBon = ev.target.dataset.btxaddbon;
     if (bon) { const doc = docs.find((x) => x.id === bon); if (doc) downloadDoc(doc); return; }
     if (addBon) { bonForTx(costs.txs.find((t) => t.id === addBon)); return; }
+    const sg = ev.target.dataset.btxsuggest;
+    if (sg) {
+      const r = await guard(() => api('PUT', `bank/transactions/${sg}`, { settles: ev.target.dataset.ids.split(',') }));
+      if (r) { costs.txs = costs.txs.map((t) => (t.id === r.id ? r : t)); await renderFin(); }
+      return;
+    }
     const nb = ev.target.dataset.btxnobon;
     if (nb) {
       const t = costs.txs.find((x) => x.id === nb), r = t && await guard(() => api('PUT', `bank/transactions/${nb}`, { noBon: !t.noBon }));
@@ -3772,15 +3819,15 @@
     const rec = costs.recurring.filter((r) => occurrences(r, year).length).sort((a, b) => a.description.localeCompare(b.description, 'nl'));
     const recHtml = rec.map((r) => { const n = occurrences(r, year).length, part = (r.pct ?? 100) < 100; return `<div class="entry"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(r.description)} <span class="tag">${part ? `${String(r.pct).replace('.', ',')}% van ` : ''}${euro(r.amount)} ${REPEAT_NL[r.interval]}</span>${r.private ? ' <span class="tag" title="Privé betaald; de opvang vergoedt het zakelijke deel">privé betaald</span>' : ''}</div>
       <div class="meta">${esc(COST_CAT[r.category] || r.category)} · vanaf ${nlDate(r.start)}${r.end ? ` t/m ${nlDate(r.end)}` : ''} · in ${year} ${r.interval === 'werkdag' ? `${n} gewerkte ${n === 1 ? 'dag' : 'dagen'} (met planning) × ${euro(bizAmount(r))}` : `${n}× ${part ? `${euro(bizAmount(r))} ` : ''}`} = ${euro(n * bizAmount(r))}</div></div>${act('rcost', r.id)}</div>`; }).join('');
-    const sorted = [...list].sort((a, b) => b.date.localeCompare(a.date) || (b.at || '').localeCompare(a.at || ''));
+    const sorted = [...list].sort((a, b) => b.date.localeCompare(a.date) || (b.at || '').localeCompare(a.at || '')), sbc = settledBy();
     const oneHtml = sorted.map((c) => { const d = c.documentId && docOf(c.documentId); return `<div class="entry"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(c.description)} <span class="tag">${euro(c.amount)}</span></div>
-      <div class="meta">${nlDate(c.date)} · ${esc(COST_CAT[c.category] || c.category)}${c.documentId ? ` · ${d ? `<button class="link" type="button" data-costbon="${esc(d.id)}" title="Bon openen">🧾 ${esc(d.title)}</button>` : 'bon verwijderd'}` : ''}${costs.txs.some((t) => t.costId === c.id) ? ' · <span class="tag">gekoppeld aan bank</span>' : ' · handmatig'}</div></div>${act('cost', c.id)}</div>`; }).join('');
+      <div class="meta">${nlDate(c.date)} · ${esc(COST_CAT[c.category] || c.category)}${c.documentId ? ` · ${d ? `<button class="link" type="button" data-costbon="${esc(d.id)}" title="Bon openen">🧾 ${esc(d.title)}</button>` : 'bon verwijderd'}` : ''}${c.privatePaid ? (sbc.has(c.id) ? ` · <span class="tag" title="Voorgeschoten en terugbetaald">verrekend ${nlDate(sbc.get(c.id).date)}</span>` : ' · <span class="tag" title="Privé betaald; nog terugbetalen (bankregel met soort Verrekening)">voorgeschoten · open</span>') : costs.txs.some((t) => t.costId === c.id) ? ' · <span class="tag">gekoppeld aan bank</span>' : ' · handmatig'}</div></div>${act('cost', c.id)}</div>`; }).join('');
     $('costList').innerHTML = !rec.length && !sorted.length ? `<div class="empty">Nog geen kosten in ${year}.</div>`
       : `${rec.length ? `<h3 class="subhead">Terugkerend</h3>${recHtml}` : ''}${sorted.length ? `${rec.length ? '<h3 class="subhead">Eenmalig</h3>' : ''}${oneHtml}` : ''}`;
   }
   const syncRepeat = () => {
     const r = !!$('costRepeat').value;
-    $('costEndBox').hidden = !r; $('costPctBox').hidden = !r; $('costPrivBox').hidden = !r; $('costDateLabel').textContent = r ? 'Eerste keer' : 'Datum';
+    $('costPrivPaidBox').hidden = r || !!costs.forTx; $('costEndBox').hidden = !r; $('costPctBox').hidden = !r; $('costPrivBox').hidden = !r; $('costDateLabel').textContent = r ? 'Eerste keer' : 'Datum';
     $('costDocBox').hidden = !hasModule('documenten') || r; $('costFileBox').hidden = !bonOk() || r;
   };
   // Foto maken: opent op de telefoon direct de camera; de foto gaat in het gewone bestandsveld (en wordt dan ook gelezen).
@@ -3829,7 +3876,7 @@
       $('costCat').value = COST_CAT[t.category] ? t.category : 'overig'; $('costDesc').value = (t.counterparty || t.description || '').slice(0, 200);
       $('costFormTitle').textContent = 'Bon toevoegen bij bankregel'; $('costSave').textContent = 'Opslaan en koppelen'; $('costCancel').hidden = false;
     }
-    $('costForTx').hidden = !costs.forTx;
+    $('costForTx').hidden = !costs.forTx; $('costPrivPaidBox').hidden = !!costs.forTx || !!$('costRepeat').value;
     $('costForTx').textContent = costs.forTx ? `Bij de bankregel van ${nlDate(t.date)}: ${t.counterparty || t.description || ''} (${euro(-t.amount)}). Kies de foto of pdf van de bon.` : '';
     $('costOk').textContent = ''; $('costErr').textContent = '';
     $('costForm').scrollIntoView({ block: 'nearest' });
@@ -3842,7 +3889,7 @@
   $('costCancel').onclick = () => { resetCostForm(); $('costErr').textContent = ''; renderFin(); };
   $('costForm').addEventListener('submit', async (ev) => {
     ev.preventDefault(); $('costOk').textContent = ''; $('costErr').textContent = '';
-    const body = { date: $('costDate').value, amount: $('costAmount').value.trim(), category: $('costCat').value, description: $('costDesc').value, documentId: $('costDoc').value || null };
+    const body = { date: $('costDate').value, amount: $('costAmount').value.trim(), category: $('costCat').value, description: $('costDesc').value, documentId: $('costDoc').value || null, privatePaid: !costs.forTx && $('costPrivPaid').checked };
     const repeat = $('costRepeat').value;
     try {
       const keepDate = body.date;
@@ -3868,6 +3915,7 @@
       }
       const lt = !repeat && costs.linked;
       $('costOk').textContent = costs.forTx ? 'Bon opgeslagen en aan de bankregel gekoppeld.' : costs.edit ? 'Opgeslagen.'
+        : body.privatePaid && !repeat ? `${body.description} is toegevoegd als voorgeschoten: verreken hem later bij de overboeking naar privé (soort Verrekening).`
         : lt ? `${body.description} is toegevoegd en gekoppeld aan de bankregel van ${nlDate(lt.date)}${lt.counterparty ? ` (${lt.counterparty})` : ''}.` : `${body.description} is toegevoegd.`;
       costs.linked = null;
       resetCostForm(); $('costDate').value = keepDate;
@@ -3901,7 +3949,7 @@
       $('costFormTitle').textContent = 'Kosten wijzigen'; $('costSave').textContent = 'Opslaan'; $('costCancel').hidden = false;
       $('costRepeat').value = ''; $('costRepeat').disabled = true; syncRepeat();
       $('costDate').value = c.date; $('costAmount').value = String(c.amount.toFixed(2)).replace('.', ','); $('costCat').value = c.category;
-      $('costDesc').value = c.description; $('costDoc').value = c.documentId || '';
+      $('costDesc').value = c.description; $('costDoc').value = c.documentId || ''; $('costPrivPaid').checked = !!c.privatePaid;
       $('costOk').textContent = ''; $('costErr').textContent = '';
       $('costForm').scrollIntoView({ block: 'nearest' });
     } else if (d.costdel) {
