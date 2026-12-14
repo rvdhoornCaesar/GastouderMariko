@@ -51,6 +51,8 @@ jobs:
           ENABLE_EMAIL: ${{ vars.ENABLE_EMAIL == 'true' && 'true' || 'false' }}
           EMAIL_DOMAIN: ${{ inputs.email_domain }}
           EMAIL_DOMAIN_VERIFIED: ${{ vars.EMAIL_DOMAIN_VERIFIED == 'true' && 'true' || 'false' }}
+          ENABLE_RECEIPTS: ${{ vars.ENABLE_RECEIPTS == 'true' && 'true' || 'false' }}
+          RECEIPTS_SKU: ${{ vars.RECEIPTS_SKU == 'S0' && 'S0' || 'F0' }}
         run: |
           if [ -z "$ALLOWED_USERS" ]; then echo "::error::Stel de variabele ALLOWED_USERS in voor environment $ENVIRONMENT."; exit 1; fi
           if [ "$(az group exists -n "$RESOURCE_GROUP")" != "true" ]; then az group create -n "$RESOURCE_GROUP" -l "$LOCATION" -o none; fi
@@ -69,6 +71,7 @@ jobs:
           out=$(az deployment group create -g "$RESOURCE_GROUP" -f infra/main.bicep \
                   -p allowedUsers="$ALLOWED_USERS" totpKey="$TOTP_KEY" environmentName="$ENVIRONMENT" location="$LOCATION" \
                      enableEmail="$ENABLE_EMAIL" emailDomain="$EMAIL_DOMAIN" emailDomainVerified="$EMAIL_DOMAIN_VERIFIED" appUrl="$app_url" \
+                     enableReceipts="$ENABLE_RECEIPTS" receiptsSku="$RECEIPTS_SKU" \
                   --query properties.outputs -o json)
           if [ "$ENABLE_EMAIL" = "true" ]; then
             {

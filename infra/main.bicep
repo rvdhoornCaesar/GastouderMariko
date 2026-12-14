@@ -23,6 +23,13 @@ param emailDomainVerified bool = false
 @description('Adres van de app voor de links in mails (https://...). Leeg = de standaard-hostnaam van de Static Web App.')
 param appUrl string = ''
 
+@description('Bonnetjes herkennen (winkel, datum, totaal) met Azure AI Document Intelligence. Eerst de resourceprovider Microsoft.CognitiveServices registreren; in de pipeline aan met de GitHub-variabele ENABLE_RECEIPTS=true.')
+param enableReceipts bool = false
+
+@description('Prijsniveau van Document Intelligence: F0 (gratis, 500 pagina\'s per maand, maar maar één gratis per abonnement) of S0 (betalen per pagina). In de pipeline met de GitHub-variabele RECEIPTS_SKU.')
+@allowed(['F0', 'S0'])
+param receiptsSku string = 'F0'
+
 @description('Komma-gescheiden e-mailadressen (Microsoft-account) die de app mogen gebruiken.')
 param allowedUsers string
 
@@ -129,6 +136,18 @@ resource communication 'Microsoft.Communication/communicationServices@2023-04-01
 }
 var mailFrom = !enableEmail ? '' : (useOwnDomain && emailDomainVerified ? 'noreply@${emailDomain}' : 'DoNotReply@${azureDomain!.properties.mailFromSenderDomain}')
 
+// Bonnetjes herkennen (backend/src/receipts.js). De sleutel gaat als app setting naar de functions; de bon wordt alleen gelezen, niet bewaard.
+resource docIntel 'Microsoft.CognitiveServices/accounts@2024-10-01' = if (enableReceipts) {
+  name: '${prefix}-di-${suffix}'
+  location: location
+  kind: 'FormRecognizer'
+  sku: { name: receiptsSku }
+  properties: {
+    customSubDomainName: '${prefix}-di-${suffix}'
+    publicNetworkAccess: 'Enabled'
+  }
+}
+
 resource appSettings 'Microsoft.Web/staticSites/config@2023-12-01' = {
   parent: swa
   name: 'appsettings'
@@ -140,6 +159,8 @@ resource appSettings 'Microsoft.Web/staticSites/config@2023-12-01' = {
     ACS_CONNECTION: enableEmail ? communication!.listKeys().primaryConnectionString : ''
     MAIL_FROM: mailFrom
     APP_URL: empty(appUrl) ? 'https://${swa.properties.defaultHostname}' : appUrl
+    DOCINTEL_ENDPOINT: enableReceipts ? docIntel!.properties.endpoint : ''
+    DOCINTEL_KEY: enableReceipts ? docIntel!.listKeys().key1 : ''
   }
 }
 

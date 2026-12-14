@@ -129,9 +129,9 @@ async function categoryList(repo) {
   const std = (key) => ({ key, label: st.labels[key] || LABELS[key], defaultLabel: LABELS[key], standard: true, fixed: FIXED.includes(key), hidden: hidden.has(key) });
   return [...CATEGORIES.filter((k) => k !== 'overig').map(std), ...st.custom.map((x) => ({ key: x.key, label: x.label, standard: false, fixed: false, hidden: hidden.has(x.key) })), std('overig')];
 }
-async function listCostCategories({ user, repo }) {
+async function listCostCategories({ user, repo, env = process.env }) {
   guard(user, false);
-  return { status: 200, jsonBody: { categories: await categoryList(repo) } };
+  return { status: 200, jsonBody: { categories: await categoryList(repo), scan: require('./receipts').scanAvailable(env) } };   // scan: bonnen herkennen is ingesteld
 }
 const catLabel = (v, list, except) => {
   const t = typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim() : '';

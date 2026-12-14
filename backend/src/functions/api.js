@@ -2,7 +2,7 @@ const { app } = require('@azure/functions');
 const { authorizeMicrosoft, authorizeSession } = require('../auth');
 const { HttpError } = require('../errors');
 const { createRepo } = require('../repo');
-const handlers = { ...require('../handlers'), ...require('../admin-handlers'), ...require('../documents'), ...require('../costs'), ...require('../bank') };
+const handlers = { ...require('../handlers'), ...require('../admin-handlers'), ...require('../documents'), ...require('../costs'), ...require('../bank'), ...require('../receipts') };
 const { ensureSeeded } = require('../organisations');
 
 let repo;
@@ -81,6 +81,7 @@ route('markDocumentsSeen', ['POST'], 'documents/seen', handlers.markDocumentsSee
 route('updateDocument', ['PUT'], 'documents/{id}', handlers.updateDocument);
 route('deleteDocument', ['DELETE'], 'documents/{id}', handlers.deleteDocument);
 route('downloadDocument', ['GET'], 'documents/{id}/file', handlers.downloadDocument);
+route('scanReceipt', ['POST'], 'costs/scan', handlers.scanReceipt);
 route('listCostCategories', ['GET'], 'costs/categories', handlers.listCostCategories);
 route('createCostCategory', ['POST'], 'costs/categories', handlers.createCostCategory);
 route('updateCostCategory', ['PUT'], 'costs/categories/{key}', handlers.updateCostCategory);

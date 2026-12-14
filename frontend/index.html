@@ -494,7 +494,7 @@
         <div id="costEndBox" hidden><label for="costEnd">Tot en met (optioneel)</label><input type="date" id="costEnd"></div>
         <div id="costPctBox" hidden><label for="costPct">Zakelijk deel (%)</label><input type="text" inputmode="decimal" id="costPct" placeholder="100"></div>
         <div id="costPrivBox" hidden style="display:flex;align-items:end"><label style="display:flex;gap:6px;align-items:center;margin:0 0 8px;width:auto"><input type="checkbox" id="costPrivate"> Privé betaald (de opvang vergoedt het zakelijke deel)</label></div>
-        <div class="wide" id="costFileBox"><label for="costFile">Foto of pdf van de bon (optioneel)</label><input type="file" id="costFile" accept="image/*,application/pdf,.pdf,.heic"></div>
+        <div class="wide" id="costFileBox"><label for="costFile">Foto of pdf van de bon (optioneel)</label><input type="file" id="costFile" accept="image/*,application/pdf,.pdf,.heic"><small class="hint" id="costScan" style="display:block"></small></div>
         <div class="wide" id="costDocBox"><label for="costDoc">Of een bon of factuur die al in Documenten staat</label><select id="costDoc"></select></div>
         <div class="wide hint" id="costForTx" hidden></div>
         <div class="wide" style="display:flex;gap:6px"><button class="btn" id="costSave">Toevoegen</button><button class="btn secondary" type="button" id="costCancel" hidden>Annuleren</button></div>
@@ -3362,7 +3362,7 @@
   const finPlus = () => hasModule('financieel') && can('costs:read');
   async function loadCosts(year) {
     const [r, rr, ba, bt, cc] = await Promise.all([guard(() => api('GET', `costs?year=${year}`)), guard(() => api('GET', 'costs/recurring')), guard(() => api('GET', 'bank/accounts')), guard(() => api('GET', 'bank/transactions')), guard(() => api('GET', 'costs/categories'))]);
-    if (cc) setCats(cc.categories);
+    if (cc) { setCats(cc.categories); costs.scan = !!cc.scan; }
     if (r && rr && ba && bt) { costs.year = year; costs.list = r.costs; costs.recurring = rr.recurring; costs.accounts = ba.accounts; costs.txs = bt.transactions; pay.payouts = null; }
     if (hasModule('documenten') && can('documents:read') && !docs.length) { const d = await guard(() => api('GET', 'documents')); if (d) docs = d.documents; }
   }
@@ -3764,6 +3764,29 @@
     $('costEndBox').hidden = !r; $('costPctBox').hidden = !r; $('costPrivBox').hidden = !r; $('costDateLabel').textContent = r ? 'Eerste keer' : 'Datum';
     $('costDocBox').hidden = !hasModule('documenten') || r; $('costFileBox').hidden = !bonOk() || r;
   };
+  // Bon herkennen (Azure AI Document Intelligence, als dat is ingesteld): winkel, datum en totaal vooraf invullen. Bij een bon achteraf bij een
+  // bankregel komen datum en bedrag van de bank; dan alleen een waarschuwing als het bedrag op de bon anders is.
+  $('costFile').addEventListener('change', async () => {
+    const f = $('costFile').files[0];
+    $('costScan').textContent = '';
+    if (!f || !costs.scan || $('costRepeat').value || f.size > 10 * 1024 * 1024 || !/^(image\/(jpeg|png)|application\/pdf)$/.test(f.type)) return;
+    $('costScan').textContent = 'Bon lezen…';
+    try {
+      const r = await api('POST', 'costs/scan', { file: await fileToBase64(f) });
+      if ($('costFile').files[0] !== f) return;
+      const amt = r.total !== null ? r.total.toFixed(2).replace('.', ',') : '';
+      if (costs.forTx) {
+        const bank = Number($('costAmount').value.replace(',', '.'));
+        $('costScan').textContent = r.total !== null && Math.abs(r.total - bank) > 0.005 ? `Let op: op de bon staat € ${amt}, de bankregel is € ${$('costAmount').value}.` : r.total !== null ? 'Het bedrag op de bon klopt met de bankregel.' : '';
+        return;
+      }
+      if (amt) $('costAmount').value = amt;
+      if (r.date) $('costDate').value = r.date;
+      if (r.merchant && !$('costDesc').value.trim()) $('costDesc').value = r.merchant;
+      const got = [r.merchant && 'winkel', r.date && 'datum', amt && 'bedrag'].filter(Boolean);
+      $('costScan').textContent = got.length ? `Herkend: ${got.join(', ')}. Controleer de gegevens voor je opslaat.` : 'Op deze bon kon niets worden herkend; vul de gegevens zelf in.';
+    } catch (e) { if (!e.noAccess) $('costScan').textContent = `${e.message}`; }
+  });
   // Bonnen (foto of pdf) gaan naar Documenten; daarvoor is die module nodig.
   const bonOk = () => hasModule('documenten') && can('documents:write');
   // Bon achteraf bij een bankregel: hetzelfde formulier, ingevuld met de bankregel. Bij opslaan wordt de nieuwe kostenpost aan de regel gekoppeld.
@@ -3786,7 +3809,7 @@
   }
   $('costRepeat').addEventListener('change', syncRepeat);
   function resetCostForm() {
-    costs.edit = null; costs.forTx = null; $('costForTx').hidden = true; $('costRepeat').disabled = false; $('costRepeat').options[0].disabled = false; $('costForm').reset(); syncRepeat();
+    costs.edit = null; costs.forTx = null; $('costForTx').hidden = true; $('costScan').textContent = ''; $('costRepeat').disabled = false; $('costRepeat').options[0].disabled = false; $('costForm').reset(); syncRepeat();
     $('costFormTitle').textContent = 'Kosten toevoegen'; $('costSave').textContent = 'Toevoegen'; $('costCancel').hidden = true;
   }
   $('costCancel').onclick = () => { resetCostForm(); $('costErr').textContent = ''; renderFin(); };
