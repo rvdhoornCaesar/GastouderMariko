@@ -8,6 +8,16 @@ const perm = require('./permissions');
 // meenemen. Optioneel hoort er een document (bon of factuur) uit de module Documenten bij.
 // vergoeding: vergoeding aan privé voor kosten van de opvang die privé zijn betaald (thuiswerk of werkruimte, telefoon, internet).
 const CATEGORIES = ['speelgoed', 'eten', 'uitjes', 'inrichting', 'opleiding', 'verzekering', 'communicatie', 'vergoeding', 'vervoer', 'cadeaus', 'bankkosten', 'website', 'overig'];
+// Namen van de standaardsoorten. De gastouder kan ze een andere naam geven of verbergen, en eigen soorten toevoegen (rij costcats, zie
+// listCostCategories). vergoeding en overig hebben een eigen betekenis in de app en kunnen niet verborgen worden.
+const LABELS = { speelgoed: 'Speelgoed en materiaal', eten: 'Eten en drinken', uitjes: 'Uitjes', inrichting: 'Inrichting en veiligheid', opleiding: 'Opleiding en certificaten',
+  verzekering: 'Verzekeringen', communicatie: 'Telefoon en internet', vergoeding: 'Vergoeding privé-kosten (thuiswerk, telefoon, internet)', vervoer: 'Vervoer',
+  cadeaus: 'Cadeautjes', bankkosten: 'Bankkosten', website: 'Website en software', overig: 'Overig' };
+const FIXED = ['vergoeding', 'overig'];
+const CUSTOM_KEY = /^eigen_[a-f0-9]{8}$/;
+const catState = async (repo) => { const c = (await repo.getCostCategories()) || {}; return { custom: c.custom || [], hidden: c.hidden || [], labels: c.labels || {} }; };
+// Alle geldige soorten (ook verborgen: bestaande kosten houden hun soort).
+const categoryKeys = async (repo) => [...CATEGORIES, ...(await catState(repo)).custom.map((x) => x.key)];
 const DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const ID = /^[a-z0-9]{6,20}$/;
 const bad = (msg) => new HttpError(400, msg);
@@ -22,7 +32,7 @@ async function parseCost(body, repo) {
   if (typeof b.date !== 'string' || !DATE.test(b.date)) throw bad('Geef een geldige datum op.');
   const amount = typeof b.amount === 'string' ? Number(b.amount.replace(',', '.')) : b.amount;
   if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0 || amount > 100000) throw bad('Geef een bedrag op van meer dan € 0 (hoogstens € 100.000).');
-  if (!CATEGORIES.includes(b.category)) throw bad('Kies een soort kosten.');
+  if (typeof b.category !== 'string' || !(await categoryKeys(repo)).includes(b.category)) throw bad('Kies een soort kosten.');
   const description = typeof b.description === 'string' ? b.description.replace(/[\u0000-\u001f\u007f]/g, ' ').trim() : '';
   if (!description) throw bad('Vul een omschrijving in.');
   if (description.length > 200) throw bad('De omschrijving is te lang (hoogstens 200 tekens).');
@@ -113,4 +123,65 @@ async function deleteRecurringCost({ user, repo, params }) {
   return { status: 204 };
 }
 
-module.exports = { COST_CATEGORIES: CATEGORIES, listCosts, createCost, updateCost, deleteCost, listRecurringCosts, createRecurringCost, updateRecurringCost, deleteRecurringCost };
+// GET /api/costs/categories: de soorten in volgorde (standaard, eigen, overig als laatste), met naam en of ze verborgen zijn.
+async function categoryList(repo) {
+  const st = await catState(repo), hidden = new Set(st.hidden);
+  const std = (key) => ({ key, label: st.labels[key] || LABELS[key], defaultLabel: LABELS[key], standard: true, fixed: FIXED.includes(key), hidden: hidden.has(key) });
+  return [...CATEGORIES.filter((k) => k !== 'overig').map(std), ...st.custom.map((x) => ({ key: x.key, label: x.label, standard: false, fixed: false, hidden: hidden.has(x.key) })), std('overig')];
+}
+async function listCostCategories({ user, repo }) {
+  guard(user, false);
+  return { status: 200, jsonBody: { categories: await categoryList(repo) } };
+}
+const catLabel = (v, list, except) => {
+  const t = typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim() : '';
+  if (!t) throw bad('Geef de soort een naam.');
+  if (t.length > 60) throw bad('De naam is te lang (hoogstens 60 tekens).');
+  if (list.some((c) => c.key !== except && c.label.toLowerCase() === t.toLowerCase())) throw bad(`De soort "${t}" bestaat al.`);
+  return t;
+};
+// POST /api/costs/categories { label }: een eigen soort toevoegen.
+async function createCostCategory({ user, repo, body }) {
+  guard(user, true);
+  const st = await catState(repo), list = await categoryList(repo);
+  if (st.custom.length >= 50) throw bad('Er kunnen hoogstens 50 eigen soorten zijn.');
+  const c = { key: `eigen_${crypto.randomBytes(4).toString('hex')}`, label: catLabel(body && body.label, list) };
+  await repo.setCostCategories({ ...st, custom: [...st.custom, c] });
+  return { status: 201, jsonBody: { categories: await categoryList(repo) } };
+}
+const catKeyOf = async (repo, key) => {
+  if (typeof key !== 'string' || !(CATEGORIES.includes(key) || CUSTOM_KEY.test(key)) || !(await categoryKeys(repo)).includes(key)) throw new HttpError(404, 'Soort niet gevonden.');
+  return key;
+};
+// PUT /api/costs/categories/{key} { label?, hidden? }: een andere naam (een lege naam bij een standaardsoort zet de standaardnaam terug) of verbergen.
+async function updateCostCategory({ user, repo, params, body }) {
+  guard(user, true);
+  const key = await catKeyOf(repo, params.key), b = body || {}, st = await catState(repo), list = await categoryList(repo);
+  if (b.label !== undefined) {
+    if (CATEGORIES.includes(key)) {
+      const labels = { ...st.labels };
+      if (b.label === '' || b.label === null || String(b.label).trim() === LABELS[key]) delete labels[key]; else labels[key] = catLabel(b.label, list, key);
+      st.labels = labels;
+    } else st.custom = st.custom.map((x) => (x.key === key ? { ...x, label: catLabel(b.label, list, key) } : x));
+  }
+  if (b.hidden !== undefined) {
+    if (typeof b.hidden !== 'boolean') throw bad('Ongeldige keuze.');
+    if (b.hidden && FIXED.includes(key)) throw bad('Deze soort heeft een eigen betekenis in de app en kan niet verborgen worden.');
+    st.hidden = b.hidden ? [...new Set([...st.hidden, key])] : st.hidden.filter((k) => k !== key);
+  }
+  await repo.setCostCategories(st);
+  return { status: 200, jsonBody: { categories: await categoryList(repo) } };
+}
+// DELETE /api/costs/categories/{key}: alleen een eigen soort die nergens bij hoort; anders verbergen (dan houden de bestaande regels hun soort).
+async function deleteCostCategory({ user, repo, params }) {
+  guard(user, true);
+  const key = await catKeyOf(repo, params.key);
+  if (CATEGORIES.includes(key)) throw bad('Een standaardsoort kan niet weg; verberg hem.');
+  const used = (await repo.listCosts()).some((c) => c.category === key) || (await repo.listRecurringCosts()).some((c) => c.category === key) || (await repo.listBankTx()).some((t) => t.category === key);
+  if (used) throw new HttpError(409, 'Deze soort hoort al bij kosten of bankregels. Verberg hem: dan houden die hun soort.');
+  const st = await catState(repo);
+  await repo.setCostCategories({ ...st, custom: st.custom.filter((x) => x.key !== key), hidden: st.hidden.filter((k) => k !== key) });
+  return { status: 200, jsonBody: { categories: await categoryList(repo) } };
+}
+
+module.exports = { COST_CATEGORIES: CATEGORIES, categoryKeys, listCostCategories, createCostCategory, updateCostCategory, deleteCostCategory, listCosts, createCost, updateCost, deleteCost, listRecurringCosts, createRecurringCost, updateRecurringCost, deleteRecurringCost };

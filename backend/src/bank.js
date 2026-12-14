@@ -2,7 +2,7 @@ const crypto = require('node:crypto');
 const { HttpError } = require('./errors');
 const perm = require('./permissions');
 const { parseStatement } = require('./bankparse');
-const { COST_CATEGORIES } = require('./costs');
+const { categoryKeys } = require('./costs');
 
 // IBAN-controle (ISO 13616, mod 97): de eerste vier tekens naar achteren, letters worden getallen (A = 10 ... Z = 35), en de rest na delen
 // door 97 moet 1 zijn. Dit is de opvolger van de elfproef voor de oude Nederlandse rekeningnummers.
@@ -177,7 +177,7 @@ async function updateBankTransaction({ user, repo, params, body }) {
   if (b.category !== undefined) {
     if (t.amount >= 0) throw bad('Alleen afgeschreven regels hebben een soort kosten.');
     // 'prive': privé-opname (geld naar de gastouder zelf, haar 'loon'); telt niet als kosten maar staat apart in het jaaroverzicht.
-    if (!COST_CATEGORIES.includes(b.category) && b.category !== 'prive') throw bad('Kies een soort kosten.');
+    if (b.category !== 'prive' && (typeof b.category !== 'string' || !(await categoryKeys(repo)).includes(b.category))) throw bad('Kies een soort kosten.');
     if (b.category === 'prive' && t.costId) throw bad('Een privé-opname kan niet bij een kostenpost horen. Haal eerst de kostenpost weg.');
     next.category = b.category;
   }

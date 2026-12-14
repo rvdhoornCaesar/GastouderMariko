@@ -81,6 +81,10 @@ route('markDocumentsSeen', ['POST'], 'documents/seen', handlers.markDocumentsSee
 route('updateDocument', ['PUT'], 'documents/{id}', handlers.updateDocument);
 route('deleteDocument', ['DELETE'], 'documents/{id}', handlers.deleteDocument);
 route('downloadDocument', ['GET'], 'documents/{id}/file', handlers.downloadDocument);
+route('listCostCategories', ['GET'], 'costs/categories', handlers.listCostCategories);
+route('createCostCategory', ['POST'], 'costs/categories', handlers.createCostCategory);
+route('updateCostCategory', ['PUT'], 'costs/categories/{key}', handlers.updateCostCategory);
+route('deleteCostCategory', ['DELETE'], 'costs/categories/{key}', handlers.deleteCostCategory);
 route('listRecurringCosts', ['GET'], 'costs/recurring', handlers.listRecurringCosts);
 route('createRecurringCost', ['POST'], 'costs/recurring', handlers.createRecurringCost);
 route('updateRecurringCost', ['PUT'], 'costs/recurring/{id}', handlers.updateRecurringCost);

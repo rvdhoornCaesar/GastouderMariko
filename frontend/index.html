@@ -521,6 +521,13 @@
       </div>
       <div class="scrollx" id="btxList"></div>
     </div>
+    <details class="card noprint" id="catCard" hidden>
+      <summary><h2 style="display:inline">Soorten kosten</h2></summary>
+      <p class="hint">Voeg eigen soorten toe, geef een soort een andere naam (✎) of verberg wat je niet gebruikt. Een verborgen soort staat niet meer in de keuzelijsten; kosten en bankregels die hem al hebben, houden hem. <em>Vergoeding privé-kosten</em> en <em>Overig</em> hebben een eigen betekenis in de app en blijven altijd zichtbaar. Een eigen soort die nergens bij hoort, kun je verwijderen (✕).</p>
+      <div id="catList"></div>
+      <form id="catForm" style="display:flex;gap:6px;margin-top:8px"><input type="text" id="catNew" maxlength="60" placeholder="Nieuwe soort, bijvoorbeeld Zwemles" aria-label="Nieuwe soort"><button class="btn" id="catAdd">Toevoegen</button></form>
+      <div class="err" id="catErr"></div>
+    </details>
     <div class="card noprint" id="payCard" hidden>
       <h2 id="payTitle"></h2>
       <p class="hint">Koppel de uitbetalingen van het bureau aan kinderen en maanden. De app stelt een koppeling voor: een bedrag dat past bij wat er voor een kind (of samen voor kinderen uit hetzelfde gezin) nog openstaat, en wat je eerder koppelde bij dezelfde tegenrekening of hetzelfde betalingsnummer. Werkt het bureau met Portabase, haal dan eerst de uitbetalingen op: de app herkent dan het betalingsnummer (zoals B26.01354) in de omschrijving van de bank en weet om welke maand en welk gezin het gaat; de uitbetalingsspecificaties komen bij Documenten. Een betaling kun je ook zelf verdelen, bijvoorbeeld bij een deelbetaling. Is een maand voor een kind helemaal betaald, dan krijgt het de status <em>betaald</em>.</p>
@@ -3328,11 +3335,34 @@
   });
 
   // --- Module Financieel plus: kosten en jaaroverzicht (alleen de beheerder; zie backend/src/costs.js) ---
-  const COST_CAT = { speelgoed: 'Speelgoed en materiaal', eten: 'Eten en drinken', uitjes: 'Uitjes', inrichting: 'Inrichting en veiligheid', opleiding: 'Opleiding en certificaten', verzekering: 'Verzekeringen', communicatie: 'Telefoon en internet', vergoeding: 'Vergoeding privé-kosten (thuiswerk, telefoon, internet)', vervoer: 'Vervoer', cadeaus: 'Cadeautjes', bankkosten: 'Bankkosten', website: 'Website en software', overig: 'Overig' };
+  // Soorten kosten: de namen komen van de server (standaard, eigen soorten en andere namen per organisatie); dit is de standaard tot dan.
+  let COST_CAT = { speelgoed: 'Speelgoed en materiaal', eten: 'Eten en drinken', uitjes: 'Uitjes', inrichting: 'Inrichting en veiligheid', opleiding: 'Opleiding en certificaten', verzekering: 'Verzekeringen', communicatie: 'Telefoon en internet', vergoeding: 'Vergoeding privé-kosten (thuiswerk, telefoon, internet)', vervoer: 'Vervoer', cadeaus: 'Cadeautjes', bankkosten: 'Bankkosten', website: 'Website en software', overig: 'Overig' };
   const costs = { year: null, list: [], recurring: [], edit: null, accounts: [], txs: [], bankEdit: null };
+  // Keuzelijst met soorten: verborgen soorten alleen als ze al gekozen zijn (zie catOptions).
+  function setCats(list) { costs.cats = list; COST_CAT = Object.fromEntries(list.map((c) => [c.key, c.label])); }
+  const catOptions = (selected) => (costs.cats || Object.keys(COST_CAT).map((key) => ({ key, label: COST_CAT[key] }))).map((c) => `<option value="${esc(c.key)}"${c.key === selected ? ' selected' : ''}${c.hidden && c.key !== selected ? ' hidden' : ''}>${esc(c.label)}</option>`).join('');
+  function renderCats() {
+    const edit = can('costs:write');
+    $('catCard').hidden = !finPlus();
+    $('catForm').hidden = !edit;
+    $('catList').innerHTML = (costs.cats || []).map((c) => `<div class="entry${c.hidden ? ' off' : ''}"><div style="flex:1;min-width:0;overflow-wrap:anywhere"><div class="who">${esc(c.label)}${c.standard ? '' : ' <span class="tag">eigen</span>'}${c.hidden ? ' <span class="tag">verborgen</span>' : ''}</div>${c.standard && c.label !== c.defaultLabel ? `<div class="meta">standaard: ${esc(c.defaultLabel)}</div>` : ''}</div>
+      ${edit ? `<div class="act" style="display:flex;gap:6px;align-items:center"><button class="link" type="button" data-catren="${esc(c.key)}" title="Andere naam">✎</button>${c.fixed ? '' : `<button class="link" type="button" data-cathide="${esc(c.key)}">${c.hidden ? 'Tonen' : 'Verbergen'}</button>`}${c.standard ? '' : `<button class="link" type="button" data-catdel="${esc(c.key)}" title="Verwijderen">✕</button>`}</div>` : ''}</div>`).join('');
+  }
+  const catCall = async (fn) => { $('catErr').textContent = ''; try { const r = await fn(); setCats(r.categories); await renderFin(); } catch (e) { if (!e.noAccess) $('catErr').textContent = e.message; } };
+  $('catForm').addEventListener('submit', (ev) => { ev.preventDefault(); const label = $('catNew').value; catCall(async () => { const r = await api('POST', 'costs/categories', { label }); $('catNew').value = ''; return r; }); });
+  $('catList').addEventListener('click', (ev) => {
+    const d = ev.target.dataset, c = (costs.cats || []).find((x) => x.key === (d.catren || d.cathide || d.catdel));
+    if (!c) return;
+    if (d.catren) {
+      const label = prompt(c.standard ? `Nieuwe naam voor "${c.label}" (leeg = standaardnaam "${c.defaultLabel}"):` : `Nieuwe naam voor "${c.label}":`, c.label);
+      if (label !== null) catCall(() => api('PUT', `costs/categories/${c.key}`, { label }));
+    } else if (d.cathide) catCall(() => api('PUT', `costs/categories/${c.key}`, { hidden: !c.hidden }));
+    else if (d.catdel && confirm(`De soort "${c.label}" verwijderen?`)) catCall(() => api('DELETE', `costs/categories/${c.key}`));
+  });
   const finPlus = () => hasModule('financieel') && can('costs:read');
   async function loadCosts(year) {
-    const [r, rr, ba, bt] = await Promise.all([guard(() => api('GET', `costs?year=${year}`)), guard(() => api('GET', 'costs/recurring')), guard(() => api('GET', 'bank/accounts')), guard(() => api('GET', 'bank/transactions'))]);
+    const [r, rr, ba, bt, cc] = await Promise.all([guard(() => api('GET', `costs?year=${year}`)), guard(() => api('GET', 'costs/recurring')), guard(() => api('GET', 'bank/accounts')), guard(() => api('GET', 'bank/transactions')), guard(() => api('GET', 'costs/categories'))]);
+    if (cc) setCats(cc.categories);
     if (r && rr && ba && bt) { costs.year = year; costs.list = r.costs; costs.recurring = rr.recurring; costs.accounts = ba.accounts; costs.txs = bt.transactions; pay.payouts = null; }
     if (hasModule('documenten') && can('documents:read') && !docs.length) { const d = await guard(() => api('GET', 'documents')); if (d) docs = d.documents; }
   }
@@ -3360,7 +3390,7 @@
   // Jaaroverzicht: opbrengst (uit de tabel opbrengst per kind) min kosten, per maand en per soort kosten. Maanden na deze maand zijn een verwachting.
   async function renderYear(year, revenue, nowM, seq) {
     const on = finPlus();
-    ['yearCard', 'costCard', 'btxCard', 'bankCard', 'payCard'].forEach((id) => { $(id).hidden = !on; });
+    ['yearCard', 'costCard', 'catCard', 'btxCard', 'bankCard', 'payCard'].forEach((id) => { $(id).hidden = !on; });
     $('costForm').hidden = !on || !can('costs:write');
     if (!on) return;
     if (costs.year !== year) { await loadCosts(year); if (seq !== finSeq) return; }
@@ -3388,6 +3418,7 @@
         <table class="fin-table"><tr><th>Maand</th>${verg.perDay ? '<th class="num">Gewerkte dagen</th>' : ''}<th class="num">Berekend</th><th class="num">Overgemaakt</th><th class="num">Verschil</th></tr>${verg.rows.map((x, i) => (x.calc > 0.005 || x.paid > 0.005 ? `<tr${future[i] ? ' class="future" title="Verwacht"' : ''}><th>${esc(MONTHS_LONG[i])}</th>${verg.perDay ? `<td class="num">${x.days || '–'}</td>` : ''}<td class="num">${euro(x.calc)}</td><td class="num">${x.paid > 0.005 ? euro(x.paid) : '–'}</td><td class="num">${future[i] && x.paid < 0.005 ? '' : Math.abs(x.paid - x.calc) < 0.005 ? '✓' : signed(x.paid - x.calc)}</td></tr>` : '')).join('')}
         <tr><th>Totaal ${year}</th>${verg.perDay ? `<th class="num">${verg.rows.reduce((x, r) => x + r.days, 0)}</th>` : ''}<th class="num">${euro(verg.calc)}</th><th class="num">${euro(verg.paid)}</th><th class="num">${Math.abs(verg.paid - verg.calc) < 0.005 ? '✓' : signed(verg.paid - verg.calc)}</th></tr></table>` : '');
     renderCosts(year, costs.list.filter((c) => c.date.startsWith(`${year}-`)));
+    renderCats();
     renderBank(year);
     await renderPay(year, seq);
   }
@@ -3646,7 +3677,7 @@
         return `<tr${t.include || priv ? '' : ' class="off"'}><td>${priv ? '<span class="tag" title="Privé-opname: geen kosten, staat apart in het jaaroverzicht">privé</span>' : `<input type="checkbox" data-btxinc="${esc(t.id)}"${t.include ? ' checked' : ''}${dis} aria-label="Telt mee">`}</td><td style="white-space:nowrap">${nlDate(t.date)}</td>
         <td style="min-width:180px;overflow-wrap:anywhere"><strong>${esc(t.counterparty || '–')}</strong>${t.description ? `<small style="display:block;color:var(--muted)">${esc(t.description)}</small>` : ''}${costs.accounts.length > 1 ? `<small style="display:block;color:var(--muted)">${esc(accName(t.accountId))}</small>` : ''}</td>
         <td class="num" style="white-space:nowrap">${t.amount < 0 ? `− ${euro(-t.amount)}` : `+ ${euro(t.amount)}`}</td>
-        <td>${t.amount < 0 ? `<select data-btxcat="${esc(t.id)}"${dis || (linked ? ' disabled title="De soort komt van de gekoppelde kostenpost"' : '')}>${Object.entries(COST_CAT).map(([k, l]) => `<option value="${k}"${k === (linked ? yearCosts.find((c) => c.id === t.costId).category : t.category) ? ' selected' : ''}>${esc(l)}</option>`).join('')}<option value="prive"${t.category === 'prive' ? ' selected' : ''}>Privé-opname (geen kosten)</option></select>
+        <td>${t.amount < 0 ? `<select data-btxcat="${esc(t.id)}"${dis || (linked ? ' disabled title="De soort komt van de gekoppelde kostenpost"' : '')}>${catOptions(linked ? yearCosts.find((c) => c.id === t.costId).category : t.category)}<option value="prive"${t.category === 'prive' ? ' selected' : ''}>Privé-opname (geen kosten)</option></select>
           <select data-btxlink="${esc(t.id)}"${dis} style="margin-top:4px"><option value="">Geen kostenpost</option>${cands.map((c) => `<option value="${esc(c.id)}"${c.id === t.costId ? ' selected' : ''}>${esc(`${nlDate(c.date)} ${c.description} (${euro(c.amount)})`)}</option>`).join('')}</select>` : '<small style="color:var(--muted)">bijgeschreven</small>'}</td>
         <td style="white-space:nowrap">${(() => { const lc = linked && yearCosts.find((c) => c.id === t.costId), bd = lc && lc.documentId && docs.find((x) => x.id === lc.documentId);
           return bd ? `<button class="link" type="button" data-btxbon="${esc(bd.id)}" title="Bon openen: ${esc(bd.title)}">🧾</button>`
@@ -3710,9 +3741,9 @@
     const edit = can('costs:write'), docOf = (id) => docs.find((d) => d.id === id);
     $('costTitle').textContent = `Kosten ${year}`;
     if (edit) {
-      const cat = $('costCat').value, doc = $('costDoc').value;
-      $('costCat').innerHTML = Object.entries(COST_CAT).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('');
-      if (cat) $('costCat').value = cat;
+      const cur = $('costCat').value, doc = $('costDoc').value;
+      const cat = cur && (costs.edit || !(costs.cats || []).some((c) => c.key === cur && c.hidden)) ? cur : ((costs.cats || []).find((c) => !c.hidden) || {}).key;   // net verborgen: niet meer voorstellen
+      $('costCat').innerHTML = catOptions(cat);
       $('costDocBox').hidden = !hasModule('documenten') || !!$('costRepeat').value; $('costFileBox').hidden = !bonOk() || !!$('costRepeat').value;
       $('costDoc').innerHTML = `<option value="">(geen)</option>${[...docs].sort((a, b) => (a.category === 'bon' ? 0 : 1) - (b.category === 'bon' ? 0 : 1) || a.title.localeCompare(b.title, 'nl')).map((d) => `<option value="${esc(d.id)}">${esc(d.title)}</option>`).join('')}`;
       $('costDoc').value = docOf(doc) ? doc : '';

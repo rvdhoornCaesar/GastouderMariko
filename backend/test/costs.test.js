@@ -116,3 +116,39 @@ test('terugkerende kosten: vaste verdeling (zakelijk deel en privé betaald)', a
   const wd = (await run(c.createRecurringCost, u, { body: { ...body, interval: 'werkdag', amount: '3', description: 'Thuiswerk', private: true } })).jsonBody;
   assert.deepEqual([wd.interval, wd.amount, wd.pct, wd.private], ['werkdag', 3, 100, true]);
 });
+
+test('eigen soorten kosten: toevoegen, andere naam, verbergen en verwijderen', async () => {
+  const u = beheerder('costg');
+  const cats = async () => (await run(c.listCostCategories, u)).jsonBody.categories;
+  await assert.rejects(run(c.createCostCategory, gebruiker('costg'), { body: { label: 'Zwemles' } }), { status: 403 });
+  const list0 = await cats();
+  assert.equal(list0[list0.length - 1].key, 'overig');
+  assert.equal(list0.find((x) => x.key === 'speelgoed').label, 'Speelgoed en materiaal');
+  await assert.rejects(run(c.createCostCategory, u, { body: { label: '  ' } }), { status: 400 });
+  await assert.rejects(run(c.createCostCategory, u, { body: { label: 'uitjes' } }), (e) => e.status === 400 && /bestaat al/.test(e.message));
+  const list1 = (await run(c.createCostCategory, u, { body: { label: 'Zwemles' } })).jsonBody.categories;
+  const zwem = list1.find((x) => x.label === 'Zwemles');
+  assert.match(zwem.key, /^eigen_[a-f0-9]{8}$/);
+  assert.equal(list1[list1.length - 1].key, 'overig');   // eigen soorten vóór overig
+  // een andere organisatie kent de soort niet
+  await assert.rejects(run(c.createCost, beheerder('costh'), { body: { date: '2026-03-01', amount: 5, category: zwem.key, description: 'x' } }), { status: 400 });
+  const cost = (await run(c.createCost, u, { body: { date: '2026-03-01', amount: 5, category: zwem.key, description: 'Zwemles' } })).jsonBody;
+  assert.equal(cost.category, zwem.key);
+  // andere naam; een standaardsoort terug naar de standaardnaam
+  await run(c.updateCostCategory, u, { params: { key: zwem.key }, body: { label: 'Zwemlessen' } });
+  await run(c.updateCostCategory, u, { params: { key: 'speelgoed' }, body: { label: 'Speelgoed' } });
+  assert.equal((await cats()).find((x) => x.key === 'speelgoed').label, 'Speelgoed');
+  await run(c.updateCostCategory, u, { params: { key: 'speelgoed' }, body: { label: '' } });
+  assert.equal((await cats()).find((x) => x.key === 'speelgoed').label, 'Speelgoed en materiaal');
+  // verbergen; vergoeding en overig kunnen niet
+  await run(c.updateCostCategory, u, { params: { key: 'uitjes' }, body: { hidden: true } });
+  assert.equal((await cats()).find((x) => x.key === 'uitjes').hidden, true);
+  await assert.rejects(run(c.updateCostCategory, u, { params: { key: 'overig' }, body: { hidden: true } }), { status: 400 });
+  await assert.rejects(run(c.updateCostCategory, u, { params: { key: 'eigen_00000000' }, body: { hidden: true } }), { status: 404 });
+  // verwijderen: een standaardsoort niet, een gebruikte eigen soort niet
+  await assert.rejects(run(c.deleteCostCategory, u, { params: { key: 'uitjes' } }), { status: 400 });
+  await assert.rejects(run(c.deleteCostCategory, u, { params: { key: zwem.key } }), { status: 409 });
+  await run(c.deleteCost, u, { params: { id: cost.id } });
+  await run(c.deleteCostCategory, u, { params: { key: zwem.key } });
+  assert.ok(!(await cats()).some((x) => x.key === zwem.key));
+});
