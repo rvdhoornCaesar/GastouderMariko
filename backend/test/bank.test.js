@@ -180,4 +180,13 @@ test('echte Knab-export: Afschrijvingen en Bijschrijvingen; leren van eerdere re
     'NL48KNAB0000000011;17-11-2026;EUR;Afschrijvingen;9,99;NL08BANK0000000014;Webwinkel;17-11-2026;iDEAL;Webwinkel 456;;;;REF7;17-11-2026']) } });
   txs = (await run(b.listBankTransactions, u, { query: { year: '2026' } })).jsonBody.transactions.filter((t) => t.date.startsWith('2026-11'));
   assert.deepEqual([by('Gezamenlijke rekening', txs).include, by('Webwinkel', txs).include, by('Webwinkel', txs).category], [false, true, 'speelgoed']);
+  // Privé-opname als soort: wordt ook geleerd; kan niet bij een kostenpost horen.
+  const gez = by('Gezamenlijke rekening', txs);
+  await run(b.updateBankTransaction, u, { params: { id: gez.id }, body: { include: true, category: 'prive' } });
+  const cost = (await run(require('../src/costs').createCost, u, { body: { date: '2026-11-16', amount: 500, category: 'overig', description: 'x' } })).jsonBody;
+  await assert.rejects(run(b.updateBankTransaction, u, { params: { id: gez.id }, body: { costId: cost.id } }), (e) => e.status === 400 && /privé-opname/i.test(e.message));
+  await assert.rejects(run(b.updateBankTransaction, u, { params: { id: gez.id }, body: { category: 'loon' } }), { status: 400 });
+  await run(b.importBank, u, { body: { accountId: acc.id, content: KNAB2(['NL48KNAB0000000011;16-12-2026;EUR;Afschrijvingen;450;NL62BANK0000000012;Gezamenlijke rekening;16-12-2026;Overboeking;november 2026;;;;REF8;16-12-2026']) } });
+  const dec = (await run(b.listBankTransactions, u, { query: { year: '2026' } })).jsonBody.transactions.find((t) => t.date === '2026-12-16');
+  assert.deepEqual([dec.category, dec.include], ['prive', true]);
 });

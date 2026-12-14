@@ -144,13 +144,16 @@ async function updateBankTransaction({ user, repo, params, body }) {
   if (b.include !== undefined) { if (typeof b.include !== 'boolean') throw bad('Ongeldige keuze.'); next.include = b.include; }
   if (b.category !== undefined) {
     if (t.amount >= 0) throw bad('Alleen afgeschreven regels hebben een soort kosten.');
-    if (!COST_CATEGORIES.includes(b.category)) throw bad('Kies een soort kosten.');
+    // 'prive': privé-opname (geld naar de gastouder zelf, haar 'loon'); telt niet als kosten maar staat apart in het jaaroverzicht.
+    if (!COST_CATEGORIES.includes(b.category) && b.category !== 'prive') throw bad('Kies een soort kosten.');
+    if (b.category === 'prive' && t.costId) throw bad('Een privé-opname kan niet bij een kostenpost horen. Haal eerst de kostenpost weg.');
     next.category = b.category;
   }
   if (b.costId !== undefined) {
     if (b.costId === null || b.costId === '') next.costId = null;
     else {
       if (t.amount >= 0) throw bad('Alleen een afgeschreven regel kan bij een kostenpost horen.');
+      if ((next.category || t.category) === 'prive') throw bad('Een privé-opname kan niet bij een kostenpost horen.');
       if (typeof b.costId !== 'string' || !ID.test(b.costId) || !(await repo.getCost(b.costId))) throw bad('Kies een kostenpost uit de lijst.');
       if ((await repo.listBankTx()).some((x) => x.costId === b.costId && x.id !== t.id)) throw bad('Deze kostenpost hoort al bij een andere bankregel.');
       next.costId = b.costId;
