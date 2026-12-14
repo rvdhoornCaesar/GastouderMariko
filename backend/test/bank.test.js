@@ -221,4 +221,10 @@ test('bon vooraf: een nieuwe afschrijving wordt vanzelf aan de kostenpost met he
   assert.equal(by('Winkel 3').costId, null);
   assert.equal(by('Winkel 4').costId, null);   // de bonnen zijn al gekoppeld
   assert.ok(telaat.id);
+  // geen bon nodig: zetten, controleren en leren voor de volgende afschrijving bij dezelfde tegenpartij
+  const w3 = by('Winkel 3');
+  assert.equal((await run(b.updateBankTransaction, u, { params: { id: w3.id }, body: { noBon: true } })).jsonBody.noBon, true);
+  await assert.rejects(run(b.updateBankTransaction, u, { params: { id: w3.id }, body: { noBon: 'ja' } }), { status: 400 });
+  await run(b.importBank, u, { body: { accountId: acc.id, content: KNAB2(['NL48KNAB0000000011;20-11-2026;EUR;Afschrijvingen;12; ;Winkel 3;20-11-2026;Betaalautomaat;Pas 5;;;;B5;20-11-2026']) } });
+  assert.equal((await run(b.listBankTransactions, u, { query: {} })).jsonBody.transactions.find((t) => t.date === '2026-11-20').noBon, true);
 });

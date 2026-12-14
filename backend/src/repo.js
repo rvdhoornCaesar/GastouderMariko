@@ -481,6 +481,13 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
       if (!/^[a-z0-9]{6,20}$/.test(agencyId)) throw new Error('Ongeldig bureau.');
       await (await table('settings')).upsertEntity({ partitionKey: scope.id, rowKey: `pdl:${agencyId}`, value: JSON.stringify(value) }, 'Replace');
     },
+    // Eigen soorten kosten en aanpassingen van de standaardsoorten (zie costs.js): één rij costcats.
+    async getCostCategories() {
+      try { return JSON.parse((await (await table('settings')).getEntity(scope.id, 'costcats')).value); } catch (e) { if (e.statusCode === 404) return null; throw e; }
+    },
+    async setCostCategories(value) {
+      await (await table('settings')).upsertEntity({ partitionKey: scope.id, rowKey: 'costcats', value: JSON.stringify(value) }, 'Replace');
+    },
     async getPayoutSync(agencyId) {
       try { return JSON.parse((await (await table('settings')).getEntity(scope.id, `ppsync:${agencyId}`)).value); } catch (e) { if (e.statusCode === 404) return null; throw e; }
     },

@@ -47,4 +47,5 @@ jobs:
       environment: production
       domain: invullen.gastouderuren.nl
       email_domain: gastouderuren.nl
+      receipts: true   # bonnetjes herkennen (Document Intelligence F0); test niet: er mag maar één gratis per abonnement zijn
     secrets: inherit

@@ -2,7 +2,7 @@ const crypto = require('node:crypto');
 const { HttpError } = require('./errors');
 const perm = require('./permissions');
 const { parseStatement } = require('./bankparse');
-const { COST_CATEGORIES } = require('./costs');
+const { categoryKeys } = require('./costs');
 
 // IBAN-controle (ISO 13616, mod 97): de eerste vier tekens naar achteren, letters worden getallen (A = 10 ... Z = 35), en de rest na delen
 // door 97 moet 1 zijn. Dit is de opvolger van de elfproef voor de oude Nederlandse rekeningnummers.
@@ -110,7 +110,7 @@ async function importBank({ user, repo, body, now = new Date() }) {
   const learned = new Map();   // partij -> eerdere regels (oud naar nieuw)
   for (const t of [...all].filter((x) => x.amount < 0).sort((x, y) => x.date.localeCompare(y.date) || String(x.at).localeCompare(String(y.at)))) {
     const k = partyKey(t);
-    if (k) learned.set(k, [...(learned.get(k) || []), { include: t.include, category: t.category, words: descWords(t.description) }]);
+    if (k) learned.set(k, [...(learned.get(k) || []), { include: t.include, category: t.category, noBon: !!t.noBon, words: descWords(t.description) }]);
   }
   const bestMatch = (list, words) => {
     let best = null, score = 0;
@@ -147,7 +147,7 @@ async function importBank({ user, repo, body, now = new Date() }) {
     if (r.amount < 0) {
       const list = learned.get(partyKey(tx));
       const l = list && bestMatch(list, descWords(tx.description));
-      if (l) { tx.include = !!l.include; if (l.category) tx.category = l.category; }
+      if (l) { tx.include = !!l.include; if (l.category) tx.category = l.category; if (l.noBon) tx.noBon = true; }
       if (tx.counterIban && ownIbans.has(String(tx.counterIban).toUpperCase().replace(/\s+/g, ''))) tx.include = false;
       const c = tx.category !== 'prive' && matchCost(tx);
       if (c) { tx.costId = c.id; tx.category = c.category; tx.include = true; taken.add(c.id); matched += 1; }
@@ -167,17 +167,23 @@ async function listBankTransactions({ user, repo, query }) {
   const list = (await repo.listBankTx()).filter((t) => !year || t.date.startsWith(`${year}-`)).sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
   return { status: 200, jsonBody: { transactions: list } };
 }
-// PUT /api/bank/transactions/{id} { include?, category?, costId? } — alleen wat meegegeven is verandert.
+// PUT /api/bank/transactions/{id} { include?, category?, costId?, noBon? } — alleen wat meegegeven is verandert.
 async function updateBankTransaction({ user, repo, params, body }) {
   guard(user, true);
   const t = typeof params.id === 'string' && TXID.test(params.id) ? await repo.getBankTx(params.id) : null;
   if (!t) throw new HttpError(404, 'Regel niet gevonden.');
   const b = body || {}, next = { ...t };
   if (b.include !== undefined) { if (typeof b.include !== 'boolean') throw bad('Ongeldige keuze.'); next.include = b.include; }
+  // noBon: voor deze afschrijving is geen bon nodig (bijvoorbeeld bankkosten of een abonnement met een factuur per mail); wordt per tegenrekening geleerd.
+  if (b.noBon !== undefined) {
+    if (typeof b.noBon !== 'boolean') throw bad('Ongeldige keuze.');
+    if (t.amount >= 0) throw bad('Alleen een afgeschreven regel heeft een bon.');
+    next.noBon = b.noBon;
+  }
   if (b.category !== undefined) {
     if (t.amount >= 0) throw bad('Alleen afgeschreven regels hebben een soort kosten.');
     // 'prive': privé-opname (geld naar de gastouder zelf, haar 'loon'); telt niet als kosten maar staat apart in het jaaroverzicht.
-    if (!COST_CATEGORIES.includes(b.category) && b.category !== 'prive') throw bad('Kies een soort kosten.');
+    if (b.category !== 'prive' && (typeof b.category !== 'string' || !(await categoryKeys(repo)).includes(b.category))) throw bad('Kies een soort kosten.');
     if (b.category === 'prive' && t.costId) throw bad('Een privé-opname kan niet bij een kostenpost horen. Haal eerst de kostenpost weg.');
     next.category = b.category;
   }
