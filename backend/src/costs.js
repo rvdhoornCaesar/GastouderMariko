@@ -78,7 +78,12 @@ async function parseRecurring(body, repo) {
   const end = b.end === null || b.end === undefined || b.end === '' ? null : b.end;
   if (end !== null && (typeof end !== 'string' || !DATE.test(end))) throw bad('Geef een geldige einddatum op.');
   if (end !== null && end < date) throw bad('De einddatum ligt vóór de begindatum.');
-  return { start: date, end, interval: b.interval, ...rest };
+  // Vaste verdeling: alleen het zakelijke deel (percentage) telt als kosten. 'private': privé betaald, de opvang vergoedt het zakelijke deel
+  // (via een overboeking met soort 'vergoeding'). Oude rijen zonder deze velden: 100% en niet privé.
+  const raw = b.pct === undefined || b.pct === null || b.pct === '' ? 100 : typeof b.pct === 'string' ? Number(b.pct.replace(',', '.').replace('%', '').trim()) : b.pct;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0 || raw > 100) throw bad('Geef het zakelijke deel op als percentage van meer dan 0 tot en met 100.');
+  if (b.private !== undefined && typeof b.private !== 'boolean') throw bad('Geef bij privé betaald ja of nee op.');
+  return { start: date, end, interval: b.interval, ...rest, pct: Math.round(raw * 100) / 100, private: b.private === true };
 }
 
 // GET /api/costs/recurring

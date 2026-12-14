@@ -492,6 +492,8 @@
         <div><label for="costDesc">Omschrijving</label><input type="text" id="costDesc" maxlength="200" required></div>
         <div><label for="costRepeat">Herhalen</label><select id="costRepeat"><option value="">Niet, eenmalig</option><option value="maand">Elke maand</option><option value="kwartaal">Elk kwartaal</option><option value="jaar">Elk jaar</option></select></div>
         <div id="costEndBox" hidden><label for="costEnd">Tot en met (optioneel)</label><input type="date" id="costEnd"></div>
+        <div id="costPctBox" hidden><label for="costPct">Zakelijk deel (%)</label><input type="text" inputmode="decimal" id="costPct" placeholder="100"></div>
+        <div id="costPrivBox" hidden style="display:flex;align-items:end"><label style="display:flex;gap:6px;align-items:center;margin:0 0 8px;width:auto"><input type="checkbox" id="costPrivate"> Privé betaald (de opvang vergoedt het zakelijke deel)</label></div>
         <div class="wide" id="costDocBox"><label for="costDoc">Bon of factuur uit Documenten (optioneel)</label><select id="costDoc"></select></div>
         <div class="wide" style="display:flex;gap:6px"><button class="btn" id="costSave">Toevoegen</button><button class="btn secondary" type="button" id="costCancel" hidden>Annuleren</button></div>
       </div>
@@ -3350,7 +3352,7 @@
     if (!on) return;
     if (costs.year !== year) { await loadCosts(year); if (seq !== finSeq) return; }
     const items = [...costs.list.filter((c) => c.date.startsWith(`${year}-`)).map((c) => ({ date: c.date, amount: c.amount, category: c.category })),
-      ...costs.recurring.flatMap((r) => occurrences(r, year).map((date) => ({ date, amount: r.amount, category: r.category }))),
+      ...costs.recurring.flatMap((r) => occurrences(r, year).map((date) => ({ date, amount: bizAmount(r), category: r.category }))),
       ...bankCosts(year).map((t) => ({ date: t.date, amount: -t.amount, category: t.category || 'overig' }))];
     const months = yearMonths(year), future = months.map((m) => m > nowM);
     const perMonth = months.map((m) => items.filter((c) => c.date.startsWith(m)).reduce((t, c) => t + c.amount, 0));
@@ -3365,8 +3367,12 @@
       <tr><th>${anyFuture ? `Verwacht ${year}` : `Totaal ${year}`}</th><th class="num">${euro(revAll)}</th><th class="num">${euro(costAll)}</th><th class="num">${euro(revAll - costAll)}</th></tr></table>`;
     const cats = Object.keys(COST_CAT).map((k) => [k, items.filter((c) => c.category === k).reduce((t, c) => t + c.amount, 0)]).filter(([, v]) => v > 0.005);
     const priv = privOf(year), privM = months.map((m) => priv.filter((t) => t.date.startsWith(m)).reduce((x, t) => x - t.amount, 0)), privAll = privM.reduce((x, v) => x + v, 0);
+    const verg = vergRows(year, months);
     $('yearCats').innerHTML = (cats.length ? `<h3 class="subhead">Kosten per soort${anyFuture ? ' (met verwachting)' : ''}</h3><table class="fin-table">${cats.map(([k, v]) => `<tr><th>${esc(COST_CAT[k])}</th><td class="num">${euro(v)}</td></tr>`).join('')}</table>` : '')
-      + (priv.length ? `<h3 class="subhead">Privé-opnames ${year}</h3><p class="hint" style="margin:0 0 4px">Geld dat naar privé is gegaan (bankregels met soort <em>Privé-opname</em>). Dit zijn geen kosten en het verandert het resultaat niet; het bedrag kan wel nodig zijn bij de aangifte.</p><table class="fin-table">${privM.map((v, i) => (v > 0.005 ? `<tr><th>${esc(MONTHS_LONG[i])}</th><td class="num">${euro(v)}</td></tr>` : '')).join('')}<tr><th>Totaal ${year}</th><th class="num">${euro(privAll)}</th></tr></table>` : '');
+      + (priv.length ? `<h3 class="subhead">Privé-opnames ${year}</h3><p class="hint" style="margin:0 0 4px">Geld dat naar privé is gegaan (bankregels met soort <em>Privé-opname</em>). Dit zijn geen kosten en het verandert het resultaat niet; het bedrag kan wel nodig zijn bij de aangifte.</p><table class="fin-table">${privM.map((v, i) => (v > 0.005 ? `<tr><th>${esc(MONTHS_LONG[i])}</th><td class="num">${euro(v)}</td></tr>` : '')).join('')}<tr><th>Totaal ${year}</th><th class="num">${euro(privAll)}</th></tr></table>` : '')
+      + (verg ? `<h3 class="subhead">Vergoeding privé-kosten ${year}</h3><p class="hint" style="margin:0 0 4px">Berekend: het zakelijke deel van de terugkerende kosten die <em>privé betaald</em> zijn. Overgemaakt: bankregels met soort <em>Vergoeding privé-kosten</em>, in de maand die in de omschrijving staat (anders de maand van de overboeking). In dit jaar tellen die overboekingen niet nog eens als kosten; de berekende vergoeding zit al in de kosten.</p>
+        <table class="fin-table"><tr><th>Maand</th><th class="num">Berekend</th><th class="num">Overgemaakt</th><th class="num">Verschil</th></tr>${verg.rows.map((x, i) => (x.calc > 0.005 || x.paid > 0.005 ? `<tr${future[i] ? ' class="future" title="Verwacht"' : ''}><th>${esc(MONTHS_LONG[i])}</th><td class="num">${euro(x.calc)}</td><td class="num">${x.paid > 0.005 ? euro(x.paid) : '–'}</td><td class="num">${future[i] && x.paid < 0.005 ? '' : Math.abs(x.paid - x.calc) < 0.005 ? '✓' : signed(x.paid - x.calc)}</td></tr>` : '')).join('')}
+        <tr><th>Totaal ${year}</th><th class="num">${euro(verg.calc)}</th><th class="num">${euro(verg.paid)}</th><th class="num">${Math.abs(verg.paid - verg.calc) < 0.005 ? '✓' : signed(verg.paid - verg.calc)}</th></tr></table>` : '');
     renderCosts(year, costs.list.filter((c) => c.date.startsWith(`${year}-`)));
     renderBank(year);
     await renderPay(year, seq);
@@ -3566,8 +3572,34 @@
     } catch (e) { if ($('payErr')) $('payErr').textContent = e.message; else alert(e.message); }
   });
 
+  // Vaste verdeling: alleen het zakelijke deel van een terugkerende post telt als kosten.
+  const bizAmount = (r) => Math.round(r.amount * (r.pct ?? 100)) / 100;
+  // Privé betaalde posten (de opvang vergoedt het zakelijke deel). Staan die er in een jaar, dan is een overboeking met soort 'vergoeding'
+  // de betaling van die vergoeding en telt hij niet nog eens als kosten.
+  const privPosts = (year) => costs.recurring.filter((r) => r.private && occurrences(r, year).length);
+  // De maand waar een vergoeding over gaat: uit de omschrijving ("... september 2026"), anders de maand van de overboeking.
+  function vergMonth(t) {
+    const txt = `${t.description || ''}`.toLowerCase(), [ty, tm] = t.date.split('-').map(Number);
+    let best = null;
+    MONTHS_LONG.forEach((name, i) => {
+      const m = txt.match(new RegExp(`\\b(?:${name}|${name.slice(0, 3)})\\b\\.?\\s*(\\d{4})?`));
+      if (m && (!best || m.index > best.at)) best = { at: m.index, month: i + 1, year: m[1] ? Number(m[1]) : (i + 1 > tm + 1 ? ty - 1 : ty) };
+    });
+    return best ? `${best.year}-${pad(best.month)}` : t.date.slice(0, 7);
+  }
+  const signed = (v) => (v < 0 ? `− ${euro(-v)}` : `+ ${euro(v)}`);
+  function vergRows(year, months) {
+    const posts = privPosts(year);
+    if (!posts.length) return null;
+    const paidTx = costs.txs.filter((t) => t.amount < 0 && t.category === 'vergoeding');
+    const rows = months.map((m) => ({
+      calc: posts.reduce((x, r) => x + occurrences(r, year).filter((d) => d.startsWith(m)).length * bizAmount(r), 0),
+      paid: paidTx.filter((t) => vergMonth(t) === m).reduce((x, t) => x - t.amount, 0),
+    }));
+    return { rows, calc: rows.reduce((x, r) => x + r.calc, 0), paid: rows.reduce((x, r) => x + r.paid, 0) };
+  }
   // Bankregels die als kosten tellen: afgeschreven, aan, en niet gekoppeld aan een (nog bestaande) handmatige kostenpost.
-  const bankCosts = (year) => costs.txs.filter((t) => t.date.startsWith(`${year}-`) && t.amount < 0 && t.include && t.category !== 'prive' && !(t.costId && costs.list.some((c) => c.id === t.costId)));
+  const bankCosts = (year) => { const verg = privPosts(year).length > 0; return costs.txs.filter((t) => t.date.startsWith(`${year}-`) && t.amount < 0 && t.include && t.category !== 'prive' && !(verg && t.category === 'vergoeding') && !(t.costId && costs.list.some((c) => c.id === t.costId))); };
   // Privé-opnames: geld naar de gastouder zelf ('loon'); geen kosten, wel apart in het jaaroverzicht.
   const privOf = (year) => costs.txs.filter((t) => t.date.startsWith(`${year}-`) && t.amount < 0 && t.category === 'prive');
   const BANK_KIND = { zakelijk: 'zakelijk', gemengd: 'gemengd (ook privé)' };
@@ -3667,8 +3699,8 @@
     }
     const act = (kind, id) => (edit ? `<div class="act"><button class="link" type="button" data-${kind}edit="${esc(id)}" title="Wijzigen">✎</button><button class="link" type="button" data-${kind}del="${esc(id)}" title="Verwijderen">✕</button></div>` : '');
     const rec = costs.recurring.filter((r) => occurrences(r, year).length).sort((a, b) => a.description.localeCompare(b.description, 'nl'));
-    const recHtml = rec.map((r) => { const n = occurrences(r, year).length; return `<div class="entry"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(r.description)} <span class="tag">${euro(r.amount)} ${REPEAT_NL[r.interval]}</span></div>
-      <div class="meta">${esc(COST_CAT[r.category] || r.category)} · vanaf ${nlDate(r.start)}${r.end ? ` t/m ${nlDate(r.end)}` : ''} · in ${year} ${n}× = ${euro(n * r.amount)}</div></div>${act('rcost', r.id)}</div>`; }).join('');
+    const recHtml = rec.map((r) => { const n = occurrences(r, year).length, part = (r.pct ?? 100) < 100; return `<div class="entry"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(r.description)} <span class="tag">${part ? `${String(r.pct).replace('.', ',')}% van ` : ''}${euro(r.amount)} ${REPEAT_NL[r.interval]}</span>${r.private ? ' <span class="tag" title="Privé betaald; de opvang vergoedt het zakelijke deel">privé betaald</span>' : ''}</div>
+      <div class="meta">${esc(COST_CAT[r.category] || r.category)} · vanaf ${nlDate(r.start)}${r.end ? ` t/m ${nlDate(r.end)}` : ''} · in ${year} ${n}× ${part ? `${euro(bizAmount(r))} ` : ''}= ${euro(n * bizAmount(r))}</div></div>${act('rcost', r.id)}</div>`; }).join('');
     const sorted = [...list].sort((a, b) => b.date.localeCompare(a.date) || (b.at || '').localeCompare(a.at || ''));
     const oneHtml = sorted.map((c) => { const d = c.documentId && docOf(c.documentId); return `<div class="entry"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(c.description)} <span class="tag">${euro(c.amount)}</span></div>
       <div class="meta">${nlDate(c.date)} · ${esc(COST_CAT[c.category] || c.category)}${c.documentId ? ` · ${d ? `bon: ${esc(d.title)}` : 'bon verwijderd'}` : ''}${costs.txs.some((t) => t.costId === c.id) ? ' · <span class="tag">gekoppeld aan bank</span>' : ' · handmatig'}</div></div>${act('cost', c.id)}</div>`; }).join('');
@@ -3677,7 +3709,7 @@
   }
   const syncRepeat = () => {
     const r = !!$('costRepeat').value;
-    $('costEndBox').hidden = !r; $('costDateLabel').textContent = r ? 'Eerste keer' : 'Datum';
+    $('costEndBox').hidden = !r; $('costPctBox').hidden = !r; $('costPrivBox').hidden = !r; $('costDateLabel').textContent = r ? 'Eerste keer' : 'Datum';
     $('costDocBox').hidden = !hasModule('documenten') || r;
   };
   $('costRepeat').addEventListener('change', syncRepeat);
@@ -3693,7 +3725,7 @@
     try {
       const keepDate = body.date;
       if (repeat) {   // terugkerend: eerste keer, herhaling en einddatum
-        const rb = { start: body.date, interval: repeat, end: $('costEnd').value || null, amount: body.amount, category: body.category, description: body.description };
+        const rb = { start: body.date, interval: repeat, end: $('costEnd').value || null, amount: body.amount, category: body.category, description: body.description, pct: $('costPct').value.trim() || 100, private: $('costPrivate').checked };
         if (costs.edit) await api('PUT', `costs/recurring/${costs.edit}`, rb); else await api('POST', 'costs/recurring', rb);
       } else if (costs.edit) await api('PUT', `costs/${costs.edit}`, body); else await api('POST', 'costs', body);
       $('costOk').textContent = costs.edit ? 'Opgeslagen.' : `${body.description} is toegevoegd.`;
@@ -3710,6 +3742,7 @@
       $('costRepeat').value = r.interval; $('costRepeat').disabled = false; $('costRepeat').options[0].disabled = true; syncRepeat();   // terugkerend blijft terugkerend (stoppen = einddatum)
       $('costDate').value = r.start; $('costEnd').value = r.end || ''; $('costAmount').value = r.amount.toFixed(2).replace('.', ',');
       $('costCat').value = r.category; $('costDesc').value = r.description;
+      $('costPct').value = (r.pct ?? 100) < 100 ? String(r.pct).replace('.', ',') : ''; $('costPrivate').checked = !!r.private;
       $('costOk').textContent = ''; $('costErr').textContent = '';
       $('costForm').scrollIntoView({ block: 'nearest' });
       return;
