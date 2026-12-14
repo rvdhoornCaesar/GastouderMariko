@@ -213,11 +213,8 @@ const MAX_PORTABASE_READS = 25;
 const blockKey = (b) => `${b.start}-${b.end}`;
 const hoursOf = (days) => Object.values(days).flat().reduce((t, b) => t + (toMinutes(b.end) - toMinutes(b.start)) / 60, 0);
 const toMinutes = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
-// Gedeeld door vergelijken en invullen: controleren, de app-uren verzamelen, inloggen en de registraties van de maand koppelen.
-async function portabaseSetup({ user, repo, body, env, now, fetchImpl }) {
-  perm.require(user, 'settings:write');
-  const month = v.parseMonth(body && body.month);
-  const agencyId = body && typeof body.agencyId === 'string' ? body.agencyId : '';
+// Inloggen bij het Portabase van een bureau met de opgeslagen gegevens (versleuteld bewaard; het wachtwoord wordt alleen hier ontsleuteld).
+async function portabaseLogin({ repo, agencyId, env, now, fetchImpl }) {
   const agency = (await repo.listAgencies()).find((a) => a.id === agencyId);
   if (!agency || agency.hoursSystem !== 'portabase') throw new HttpError(400, 'Voor dit gastouderbureau is geen Portabase ingesteld.');
   if (!agency.hoursUrl) throw new HttpError(400, 'Voor dit gastouderbureau is nog geen URL van het urensysteem ingesteld (Admin → Gastouderbureaus).');
@@ -227,6 +224,20 @@ async function portabaseSetup({ user, repo, body, env, now, fetchImpl }) {
   if (login.lastTest && !login.lastTest.ok && /mislukt/i.test(login.lastTest.message)) throw new HttpError(400, 'Inloggen bij het urensysteem lukte de vorige keer niet. Controleer de inloggegevens bij Instellingen en klik op Verbinding testen.');
   let password;
   try { password = hoursLogins.unseal(login.password, agencyId, env); } catch { throw new HttpError(400, 'Het opgeslagen wachtwoord kan niet worden gelezen. Vul het wachtwoord opnieuw in bij Instellingen.'); }
+  try { return { agency, session: await portabase.openSession({ baseUrl: agency.hoursUrl, username: login.username, password, ...(fetchImpl ? { fetchImpl } : {}) }) }; }
+  catch (e) {
+    if (!(e instanceof portabase.PortabaseError)) throw e;
+    const message = e.code === 'credentials' ? `Inloggen mislukt: ${e.message}` : e.message;
+    if (e.code === 'credentials') await repo.setHoursLogins((await repo.getHoursLogins()).map((l) => (l.agencyId === agencyId ? { ...l, lastTest: { at: now.toISOString(), ok: false, message } } : l)));
+    throw new HttpError(502, message);
+  }
+}
+
+// Gedeeld door vergelijken en invullen: controleren, de app-uren verzamelen, inloggen en de registraties van de maand koppelen.
+async function portabaseSetup({ user, repo, body, env, now, fetchImpl }) {
+  perm.require(user, 'settings:write');
+  const month = v.parseMonth(body && body.month);
+  const agencyId = body && typeof body.agencyId === 'string' ? body.agencyId : '';
 
   // De app: contracten bij dit bureau die in deze maand lopen, met hun geschreven uren. Contracten met hetzelfde contractnummer (of zonder
   // nummer, van hetzelfde kind) horen bij één registratie in Portabase.
@@ -253,14 +264,7 @@ async function portabaseSetup({ user, repo, body, env, now, fetchImpl }) {
   const zeros = new Set((await repo.listZeroRegs()).filter((z) => z.month === month).map((z) => z.childId));
   for (const a of app.values()) a.zero = zeros.has(a.childObj.id) && !Object.keys(a.days).length;
 
-  let session;
-  try { session = await portabase.openSession({ baseUrl: agency.hoursUrl, username: login.username, password, ...(fetchImpl ? { fetchImpl } : {}) }); }
-  catch (e) {
-    if (!(e instanceof portabase.PortabaseError)) throw e;
-    const message = e.code === 'credentials' ? `Inloggen mislukt: ${e.message}` : e.message;
-    if (e.code === 'credentials') await repo.setHoursLogins((await repo.getHoursLogins()).map((l) => (l.agencyId === agencyId ? { ...l, lastTest: { at: now.toISOString(), ok: false, message } } : l)));
-    throw new HttpError(502, message);
-  }
+  const { session } = await portabaseLogin({ repo, agencyId, env, now, fetchImpl });
   // Koppelen: eerst op contractnummer; lukt dat niet, dan op de naam van het kind (alleen als precies één registratie past).
   let regs;
   try { regs = portabase.parseRegistrationList(await session.get('/mijn-uren/urenregistraties')).filter((r) => r.month === month); } catch (e) { portabaseFail(e); }
@@ -408,6 +412,79 @@ async function fillPortabase(args) {
 // Verzenden naar de ouder (onomkeerbaar; de ouder krijgt een e-mail en de registratie is daarna niet meer te wijzigen), zoals het
 // verzend-icoon en Doorgaan in Portabase. Alleen als de registratie vlak ervoor nog precies gelijk is aan de app. Daarna wordt in de lijst
 // gecontroleerd dat hij niet meer te wijzigen is, en krijgt het kind in die maand de status 'Uren ingediend' (tenzij al 'betaald').
+// --- Uitbetalingen uit Portabase (module Financieel plus): de lijst bij Financieel → Uitbetalingen, met per uitbetaling het
+// betalingsnummer, de maand, de achternaam van de ouders en het bedrag. Helpt bij het koppelen van bankregels (het betalingsnummer staat
+// vaak in de omschrijving van de bank). De uitbetalingsspecificaties (pdf) komen bij Documenten als de module Documenten aanstaat.
+// Per keer beperkt (Azure Functions mogen niet te lang duren): wat niet lukt, gaat de volgende keer verder.
+const PAYOUT_PAGES = 60, PAYOUT_FILES = 15;
+const payoutFields = ['description', 'month', 'name', 'amount', 'status', 'invoice', 'invoiceDate', 'paidDate', 'downloadId'];
+async function listPayouts({ user, repo }) {
+  perm.requireModule(user, 'financieel');
+  perm.require(user, 'costs:read');
+  const list = (await repo.listPayouts()).sort((a, b) => String(b.month).localeCompare(String(a.month)) || b.number.localeCompare(a.number));
+  const sync = {};
+  for (const id of new Set(list.map((p) => p.agencyId))) sync[id] = await repo.getPayoutSync(id);
+  return { status: 200, jsonBody: { payouts: list, sync } };
+}
+async function importPayouts({ user, repo, body, env, now = new Date(), fetchImpl, budgetMs = 25000 }) {
+  perm.requireModule(user, 'financieel');
+  perm.require(user, 'costs:write');
+  const agencyId = body && typeof body.agencyId === 'string' ? body.agencyId : '';
+  const { agency, session } = await portabaseLogin({ repo, agencyId, env, now, fetchImpl });
+  const deadline = Date.now() + budgetMs;
+  const known = new Map((await repo.listPayouts()).filter((p) => p.agencyId === agencyId).map((p) => [p.number, p]));
+  const sync = (await repo.getPayoutSync(agencyId)) || { complete: false, nextPage: 1 };
+  const changed = new Map();
+  let added = 0, updated = 0, partial = false;
+  const take = (list) => {
+    let fresh = 0;
+    for (const p of list) {
+      const old = known.get(p.number);
+      if (old && payoutFields.every((k) => old[k] === p[k])) continue;
+      const next = { ...(old || {}), ...p, agencyId, docId: (old && old.docId) || null, at: (old && old.at) || now.toISOString() };
+      if (old) updated++; else added++;
+      fresh++;
+      known.set(p.number, next); changed.set(p.number, next);
+    }
+    return fresh;
+  };
+  // Van nieuw naar oud. Al eens alles gelezen: stoppen bij de eerste pagina zonder iets nieuws. Nog niet: verder waar het de vorige keer bleef.
+  try {
+    for (let page = 1; page <= PAYOUT_PAGES;) {
+      if (Date.now() > deadline) { partial = true; break; }
+      const r = portabase.parsePayouts(await session.get(`/financieel/uitbetalingen?page=${page}`));
+      const fresh = take(r.payouts);
+      if (!r.payouts.length || page >= r.lastPage) { sync.complete = true; sync.nextPage = 1; break; }
+      if (!sync.complete) sync.nextPage = Math.max(sync.nextPage || 1, page + 1);
+      if (!fresh && sync.complete) break;
+      page = !fresh && page + 1 < sync.nextPage ? sync.nextPage : page + 1;
+    }
+  } catch (e) {
+    if (changed.size) await repo.savePayouts([...changed.values()]);
+    await repo.setPayoutSync(agencyId, { ...sync, at: now.toISOString() });
+    portabaseFail(e);
+  }
+  // De pdf's (nieuwste eerst), alleen met de module Documenten. Een document dat de gebruiker heeft verwijderd, komt niet terug.
+  let files = 0, filesLeft = 0;
+  if (perm.hasModule(user, 'documenten') && perm.can(user, 'documents:write')) {
+    const todo = [...known.values()].filter((p) => p.downloadId && !p.docId).sort((a, b) => b.number.localeCompare(a.number));
+    for (const p of todo) {
+      if (files >= PAYOUT_FILES || Date.now() > deadline) { filesLeft++; continue; }
+      let file;
+      try { file = await session.getFile(`/menu/overzicht/download?t=payment&id=${p.downloadId}`); } catch (e) { if (e instanceof portabase.PortabaseError) { filesLeft++; continue; } throw e; }
+      if (!file.buf.length || file.buf.length > 10 * 1024 * 1024 || file.buf.subarray(0, 4).toString('latin1') !== '%PDF') { p.docId = 'geen'; changed.set(p.number, p); continue; }
+      const doc = { id: require('node:crypto').randomBytes(8).toString('hex'), title: `Uitbetaling ${p.number} ${p.description}`.slice(0, 120), category: 'uitbetaling', childId: null, expires: null, period: p.month || null,
+        note: `Uitbetalingsspecificatie uit Portabase (${agency.name}).`.slice(0, 500), fileName: `uitbetaling-${p.number}.pdf`, contentType: 'application/pdf', size: file.buf.length, by: user.email, at: now.toISOString() };
+      await repo.putDocumentFile(doc.id, file.buf, doc.contentType);
+      await repo.saveDocument(doc);
+      p.docId = doc.id; changed.set(p.number, p); files++;
+    }
+  }
+  if (changed.size) await repo.savePayouts([...changed.values()]);
+  await repo.setPayoutSync(agencyId, { ...sync, at: now.toISOString() });
+  return { status: 200, jsonBody: { added, updated, total: known.size, files, filesLeft, partial, complete: !!sync.complete } };
+}
+
 async function sendPortabase(args) {
   const wanted = args.body && Array.isArray(args.body.contractNumbers) ? args.body.contractNumbers.filter((x) => typeof x === 'string').slice(0, MAX_PORTABASE_READS) : [];
   if (!wanted.length) throw new HttpError(400, 'Kies welke registraties je wilt verzenden.');
@@ -950,4 +1027,4 @@ async function deleteAccount({ user, repo, params }) {
   return { status: 204 };
 }
 
-module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putZeroReg, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin, testHoursLogin, comparePortabase, fillPortabase, sendPortabase, passwordResetInfo, forgotPassword, checkLink, renewLink, resetPassword };
+module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putZeroReg, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin, testHoursLogin, comparePortabase, fillPortabase, sendPortabase, listPayouts, importPayouts, passwordResetInfo, forgotPassword, checkLink, renewLink, resetPassword };

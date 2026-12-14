@@ -458,6 +458,28 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
         try { await t.deleteEntity(scope.id, `btx:${id}`); } catch (e) { if (e.statusCode !== 404) throw e; }
       }
     },
+    // Uitbetalingen uit Portabase (module Financieel plus): pp:<bureau>:<betalingsnummer>, plus de voortgang van het ophalen in ppsync:<bureau>.
+    async listPayouts() {
+      const t = await table('settings');
+      const rows = own(await collect(t.listEntities({ queryOptions: { filter: `PartitionKey eq '${scope.id}' and RowKey ge 'pp:' and RowKey lt 'pp;'` } })));
+      return rows.map((r) => JSON.parse(r.value));
+    },
+    async savePayouts(list) {
+      const t = await table('settings');
+      for (let i = 0; i < list.length; i += 100) {
+        await t.submitTransaction(list.slice(i, i + 100).map((p) => {
+          if (!/^[a-z0-9]{6,20}$/.test(p.agencyId) || !/^[A-Z]{1,3}\d{2}\.\d{3,7}$/.test(p.number)) throw new Error('Ongeldige uitbetaling.');
+          return ['upsert', { partitionKey: scope.id, rowKey: `pp:${p.agencyId}:${p.number}`, value: JSON.stringify(p) }, 'Replace'];
+        }));
+      }
+    },
+    async getPayoutSync(agencyId) {
+      try { return JSON.parse((await (await table('settings')).getEntity(scope.id, `ppsync:${agencyId}`)).value); } catch (e) { if (e.statusCode === 404) return null; throw e; }
+    },
+    async setPayoutSync(agencyId, value) {
+      if (!/^[a-z0-9]{6,20}$/.test(agencyId)) throw new Error('Ongeldig bureau.');
+      await (await table('settings')).upsertEntity({ partitionKey: scope.id, rowKey: `ppsync:${agencyId}`, value: JSON.stringify(value) }, 'Replace');
+    },
     // Documenten (module): gegevens in de instellingentabel, het bestand in Blob Storage.
     async listDocuments() {
       const t = await table('settings');

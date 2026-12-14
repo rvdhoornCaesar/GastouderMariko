@@ -108,7 +108,16 @@ async function openSession({ baseUrl, username, password, fetchImpl = fetch }) {
     if (r.status === 419) throw new PortabaseError('unexpected', 'Portabase weigerde het verzenden (sessie verlopen). Probeer het opnieuw.');
     return { status: r.status, location: r.headers.get('location') || '' };
   }
-  return { landing: to.pathname, get, send, submitRegistration };
+  // Een bestand downloaden (alleen /menu/overzicht/download, zoals de downloadknop bij Uitbetalingen). Geeft de bytes en het type.
+  async function getFile(path) {
+    const u = sameOrigin(path);
+    if (!u || u.pathname !== '/menu/overzicht/download') throw new PortabaseError('unexpected', 'Onverwacht downloadadres in Portabase.');
+    const r = await go(u.href, { headers: { accept: 'application/pdf,*/*' } });
+    if (r.status >= 300 && r.status < 400) throw new PortabaseError('unexpected', 'Portabase stuurde de download door naar een andere pagina (sessie verlopen?).');
+    if (r.status !== 200) throw new PortabaseError('unexpected', `Portabase gaf status ${r.status} voor een download.`);
+    return { buf: Buffer.from(await r.arrayBuffer()), contentType: r.headers.get('content-type') || '' };
+  }
+  return { landing: to.pathname, get, send, submitRegistration, getFile };
 }
 
 // Alleen inloggen en vertellen of het lukt (Verbinding testen).
@@ -195,6 +204,39 @@ function parseCreateForm(html) {
   return { contracts, form: form && token ? { action: unescapeHtml(form[1]), token: unescapeHtml(token) } : null };
 }
 
+// Uitbetalingen (/financieel/uitbetalingen, 10 per pagina, met ?page=N): per uitbetaling het betalingsnummer (B26.01354), de omschrijving
+// ("nov 2026/ACHTERNAAM", de maand en de achternaam van de ouders), het bedrag, de status, de vraagouderfactuur met de data, en het nummer
+// van de download (uitbetalingsspecificatie, pdf). Plus het hoogste paginanummer uit de paginering.
+const DUTCH_DATE = /(\d{1,2})\s+([a-z]{3})[a-z]*\.?\s+(\d{4})/i;
+const dateOf = (t) => { const m = DUTCH_DATE.exec(String(t || '')); const n = m && MONTHS[m[2].toLowerCase()]; return n ? `${m[3]}-${String(n).padStart(2, '0')}-${m[1].padStart(2, '0')}` : null; };
+const amountOf = (t) => { const m = /(-?)\s*€?\s*(-?)([\d.]+),(\d{2})/.exec(String(t || '')); return m ? Number(`${m[1] || m[2]}${m[3].replace(/\./g, '')}.${m[4]}`) : null; };
+function parsePayouts(html) {
+  const s = String(html);
+  const body = (/<tbody[\s>][\s\S]*?<\/tbody>/i.exec(s) || [s])[0];
+  const payouts = [];
+  for (const row of body.match(/<tr[\s>][\s\S]*?<\/tr>/gi) || []) {
+    const cells = row.match(/<td[\s>][\s\S]*?<\/td>/gi) || [];
+    if (cells.length < 4) continue;
+    const number = (/\b([A-Z]{1,3}\d{2}\.\d{3,7})\b/.exec(textOf(cells[0])) || [])[1];
+    if (!number) continue;
+    // De omschrijving staat in een eigen kolom (en voor smalle schermen nog eens in de eerste).
+    const desc = textOf(cells[1]).replace(/\s+/g, ' ').trim();
+    const slash = desc.indexOf('/');
+    const info = cells[4] || '';
+    const ext = (/class="extended-info"[^>]*>([\s\S]*?)<\/div>/i.exec(info) || [])[1] || '';
+    const line = (label) => { const m = new RegExp(`${label}\\s*:\\s*([^<]*)`, 'i').exec(ext); return m ? m[1].trim() : ''; };
+    const dl = /\/menu\/overzicht\/download\?t=payment&(?:amp;)?id=(\d+)/.exec(row);
+    payouts.push({
+      number, description: desc, month: monthOf(desc), name: slash >= 0 ? desc.slice(slash + 1).trim() : '',
+      amount: amountOf(textOf(cells[2]).replace(/\(.*?\)/g, '')), status: textOf(cells[3]).trim(),
+      invoice: (/invoice-info[^>]*>\s*([^<\s][^<]*?)\s*</.exec(info) || [])[1] || null,
+      invoiceDate: dateOf(line('Fact\\.?\\s*datum')), paidDate: dateOf(line('Betaald')), downloadId: dl ? dl[1] : null,
+    });
+  }
+  const pages = [...s.matchAll(/[?&]page=(\d+)/g)].map((m) => Number(m[1]));
+  return { payouts, lastPage: Math.max(1, ...pages) };
+}
+
 // Namen vergelijken: hoofdletters, accenten en leestekens tellen niet mee.
 const normName = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z\s'-]/g, ' ').replace(/\s+/g, ' ').trim();
 // Is de naam in Portabase dit kind? Gelijke volledige naam; of voornaam vooraan en achternaam achteraan (Portabase noemt soms ook
@@ -207,4 +249,4 @@ function sameChild(child, pbName) {
   return !!f && p.split(' ')[0] === f.split(' ')[0];
 }
 
-module.exports = { parseCreateForm, sameChild, normName, login, openSession, parseRegistrationList, parseRegistration, monthOf, PortabaseError };
+module.exports = { parsePayouts, parseCreateForm, sameChild, normName, login, openSession, parseRegistrationList, parseRegistration, monthOf, PortabaseError };

@@ -5,8 +5,8 @@ const perm = require('./permissions');
 // Module Documenten: bestanden van de gastouder bewaren, zoals de getekende risico-inventarisatie (RI), het pedagogisch beleids- of
 // ontwikkelplan, het vluchtplan, betaalbewijzen van ouders, VOG en EHBO-certificaat. Alleen als de module aanstaat voor de organisatie
 // (zie billing.js) en met het recht documents:read (iedereen) of documents:write (beheerder).
-// De gegevens staan in de instellingentabel (doc:<id>), het bestand in Blob Storage (zie repo.js). Ophalen uit Portabase komt later.
-const CATEGORIES = ['ri', 'beleidsplan', 'vluchtplan', 'betaalbewijs', 'vog', 'ehbo', 'contract', 'bon', 'overig'];   // bon: bon of factuur bij kosten (Financieel plus)
+// De gegevens staan in de instellingentabel (doc:<id>), het bestand in Blob Storage (zie repo.js). Uitbetalingsspecificaties komen uit Portabase (zie importPayouts in handlers.js).
+const CATEGORIES = ['ri', 'beleidsplan', 'vluchtplan', 'betaalbewijs', 'vog', 'ehbo', 'contract', 'bon', 'uitbetaling', 'overig'];   // bon: bon of factuur bij kosten; uitbetaling: specificatie uit Portabase (Financieel plus)
 const MAX_BYTES = 10 * 1024 * 1024;
 // Toegestane soorten bestanden, op extensie. Het type dat terug wordt gestuurd komt altijd uit deze lijst, nooit uit het verzoek.
 const TYPES = {
@@ -49,7 +49,7 @@ const guard = (user, write) => {
   perm.require(user, write ? 'documents:write' : 'documents:read');
 };
 const view = (d) => ({ id: d.id, title: d.title, category: d.category, childId: d.childId || null, expires: d.expires || null, note: d.note || '',
-  fileName: d.fileName, contentType: d.contentType, size: d.size, by: d.by, at: d.at });
+  fileName: d.fileName, contentType: d.contentType, size: d.size, by: d.by, at: d.at, ...(d.period ? { period: d.period } : {}) });   // period: maand waar het over gaat (uitbetalingen)
 const parseDocId = (id) => { if (typeof id !== 'string' || !ID.test(id)) throw new HttpError(404, 'Document niet gevonden.'); return id; };
 
 async function listDocuments({ user, repo }) {
