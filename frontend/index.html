@@ -516,6 +516,8 @@
       <p class="hint">Afgeschreven regels die meetellen, tellen in het jaaroverzicht als kosten. Hoort een regel bij een kostenpost die je al hebt ingevoerd, koppel hem dan: dan telt alleen die kostenpost. Bijgeschreven regels staan erbij, maar de opbrengst komt uit de uren. <strong>Privé-opnames</strong> (geld naar je privérekening, je 'loon') zijn geen kosten: kies bij de regel de soort <em>Privé-opname</em>; ze staan dan apart in het jaaroverzicht. De app onthoudt de soort en <em>telt mee</em> per tegenrekening en doet het bij de volgende import vanzelf. Overboekingen naar een rekening die hieronder staat (zoals een spaarrekening), tellen niet mee. Bij Knab: exporteer via internetbankieren in de browser als CSV (een pdf-afschrift kan de app niet lezen). Hetzelfde afschrift nog eens importeren voegt niets dubbel toe; een verwijderde regel komt dan wel terug.</p>
       <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:6px 0">
         <select id="btxFilterAcc" style="max-width:220px"></select>
+        <select id="btxFilterCat" style="max-width:220px" aria-label="Soort"></select>
+        <select id="btxFilterBon" style="max-width:160px" aria-label="Bon"><option value="">Met en zonder bon</option><option value="met">Met bon</option><option value="zonder">Zonder bon</option></select>
         <label style="display:flex;gap:6px;align-items:center;margin:0;width:auto;white-space:nowrap"><input type="checkbox" id="btxOnlyOut" checked> Alleen afgeschreven</label>
         <label style="display:flex;gap:6px;align-items:center;margin:0;width:auto;white-space:nowrap"><input type="checkbox" id="btxOnlyOn"> Alleen wat meetelt</label>
       </div>
@@ -3664,8 +3666,17 @@
     $('btxFilterAcc').value = costs.accounts.some((a) => a.id === keepF) ? keepF : '';
     $('btxTitle').textContent = `Bankregels ${year}`;
     const f = $('btxFilterAcc').value, out = $('btxOnlyOut').checked, onOnly = $('btxOnlyOn').checked;
-    const list = costs.txs.filter((t) => t.date.startsWith(`${year}-`) && (!f || t.accountId === f) && (!out || t.amount < 0) && (!onOnly || t.include));
     const yearCosts = costs.list.filter((c) => c.date.startsWith(`${year}-`));
+    // Filter op soort (van de gekoppelde kostenpost, anders van de regel) en op bon (een gekoppelde kostenpost met een document).
+    const keepCat = $('btxFilterCat').value;
+    $('btxFilterCat').innerHTML = `<option value="">Alle soorten</option>${(costs.cats || []).map((c) => `<option value="${esc(c.key)}">${esc(c.label)}${c.hidden ? ' (verborgen)' : ''}</option>`).join('')}<option value="prive">Privé-opname</option>`;
+    $('btxFilterCat').value = keepCat && [...$('btxFilterCat').options].some((o) => o.value === keepCat) ? keepCat : '';
+    const fc = $('btxFilterCat').value, fb = $('btxFilterBon').value;
+    const costOfTx = (t) => t.costId && yearCosts.find((c) => c.id === t.costId);
+    const catOfTx = (t) => (costOfTx(t) || t).category;
+    const hasBon = (t) => { const c = costOfTx(t); return !!(c && c.documentId && docs.some((d) => d.id === c.documentId)); };
+    const list = costs.txs.filter((t) => t.date.startsWith(`${year}-`) && (!f || t.accountId === f) && (!out || t.amount < 0) && (!onOnly || t.include)
+      && (!fc || (t.amount < 0 && catOfTx(t) === fc)) && (!fb || (t.amount < 0 && (fb === 'met') === hasBon(t))));
     const linkedBy = new Map(costs.txs.filter((t) => t.costId).map((t) => [t.costId, t.id]));
     const tot = list.filter((t) => t.amount < 0 && t.include && t.category !== 'prive').reduce((s2, t) => s2 - t.amount, 0);
     const dis = edit ? '' : ' disabled';
@@ -3678,13 +3689,13 @@
         <td style="min-width:180px;overflow-wrap:anywhere"><strong>${esc(t.counterparty || '–')}</strong>${t.description ? `<small style="display:block;color:var(--muted)">${esc(t.description)}</small>` : ''}${costs.accounts.length > 1 ? `<small style="display:block;color:var(--muted)">${esc(accName(t.accountId))}</small>` : ''}</td>
         <td class="num" style="white-space:nowrap">${t.amount < 0 ? `− ${euro(-t.amount)}` : `+ ${euro(t.amount)}`}</td>
         <td>${t.amount < 0 ? `<select data-btxcat="${esc(t.id)}"${dis || (linked ? ' disabled title="De soort komt van de gekoppelde kostenpost"' : '')}>${catOptions(linked ? yearCosts.find((c) => c.id === t.costId).category : t.category)}<option value="prive"${t.category === 'prive' ? ' selected' : ''}>Privé-opname (geen kosten)</option></select>
-          <select data-btxlink="${esc(t.id)}"${dis} style="margin-top:4px"><option value="">Geen kostenpost</option>${cands.map((c) => `<option value="${esc(c.id)}"${c.id === t.costId ? ' selected' : ''}>${esc(`${nlDate(c.date)} ${c.description} (${euro(c.amount)})`)}</option>`).join('')}</select>` : '<small style="color:var(--muted)">bijgeschreven</small>'}</td>
+          ${cands.length ? `<select data-btxlink="${esc(t.id)}"${dis} style="margin-top:4px" title="Hoort deze regel bij kosten die je zelf hebt ingevoerd (bijvoorbeeld met een bon)? Kies die dan: dan telt alleen de kostenpost."><option value="">${t.costId ? 'Niet koppelen' : 'Niet gekoppeld (telt zelf mee)'}</option>${cands.map((c) => `<option value="${esc(c.id)}"${c.id === t.costId ? ' selected' : ''}>${esc(`${Math.abs(c.amount + t.amount) < 0.005 ? '✓ ' : ''}${nlDate(c.date)} ${c.description} (${euro(c.amount)})`)}</option>`).join('')}</select>` : ''}` : '<small style="color:var(--muted)">bijgeschreven</small>'}</td>
         <td style="white-space:nowrap">${(() => { const lc = linked && yearCosts.find((c) => c.id === t.costId), bd = lc && lc.documentId && docs.find((x) => x.id === lc.documentId);
           return bd ? `<button class="link" type="button" data-btxbon="${esc(bd.id)}" title="Bon openen: ${esc(bd.title)}">🧾</button>`
             : edit && t.amount < 0 && !priv && bonOk() ? `<button class="link" type="button" data-btxaddbon="${esc(t.id)}" title="Bon toevoegen">＋🧾</button>` : ''; })()}${edit ? `<button class="link" type="button" data-btxdel="${esc(t.id)}" title="Verwijderen">✕</button>` : ''}</td></tr>`;
       }).join('')}<tr><th colspan="3">Afgeschreven en telt mee (zonder privé)</th><th class="num">${euro(tot)}</th><th colspan="2"></th></tr></table>`;
   }
-  ['btxFilterAcc', 'btxOnlyOut', 'btxOnlyOn'].forEach((id) => $(id).addEventListener('change', () => renderBank(fin.year)));
+  ['btxFilterAcc', 'btxFilterCat', 'btxFilterBon', 'btxOnlyOut', 'btxOnlyOn'].forEach((id) => $(id).addEventListener('change', () => renderBank(fin.year)));
   const bankReload = async () => { costs.year = null; await renderFin(); };
   $('btxGo').onclick = async () => {
     $('btxOk').textContent = ''; $('btxErr').textContent = '';
