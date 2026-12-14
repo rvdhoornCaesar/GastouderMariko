@@ -7,7 +7,7 @@ const perm = require('./permissions');
 // gastouder. Elke kostenpost is één rij in de instellingentabel (RowKey cost:<id>), zodat back-up, herstel per administratie en export hem
 // meenemen. Optioneel hoort er een document (bon of factuur) uit de module Documenten bij.
 // vergoeding: vergoeding aan privé voor kosten van de opvang die privé zijn betaald (thuiswerk of werkruimte, telefoon, internet).
-const CATEGORIES = ['speelgoed', 'eten', 'uitjes', 'inrichting', 'opleiding', 'verzekering', 'communicatie', 'vergoeding', 'vervoer', 'overig'];
+const CATEGORIES = ['speelgoed', 'eten', 'uitjes', 'inrichting', 'opleiding', 'verzekering', 'communicatie', 'vergoeding', 'vervoer', 'cadeaus', 'bankkosten', 'website', 'overig'];
 const DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const ID = /^[a-z0-9]{6,20}$/;
 const bad = (msg) => new HttpError(400, msg);
