@@ -2,7 +2,7 @@ const crypto = require('node:crypto');
 const { HttpError } = require('./errors');
 const perm = require('./permissions');
 const { parseStatement } = require('./bankparse');
-const { categoryKeys } = require('./costs');
+const { categoryKeys, NOT_COSTS } = require('./costs');
 
 // IBAN-controle (ISO 13616, mod 97): de eerste vier tekens naar achteren, letters worden getallen (A = 10 ... Z = 35), en de rest na delen
 // door 97 moet 1 zijn. Dit is de opvolger van de elfproef voor de oude Nederlandse rekeningnummers.
@@ -122,7 +122,7 @@ async function importBank({ user, repo, body, now = new Date() }) {
   // Bonnen die al zijn ingevoerd (een handmatige kostenpost, vaak met een foto van de bon): een nieuwe afschrijving met precies hetzelfde
   // bedrag, 3 dagen vóór tot 14 dagen na de datum van de bon, wordt er vanzelf aan gekoppeld (de dichtstbijzijnde datum gaat voor).
   const taken = new Set(all.map((t) => t.costId).filter(Boolean));
-  const openCosts = (await repo.listCosts()).filter((c) => !taken.has(c.id));
+  const openCosts = (await repo.listCosts()).filter((c) => !taken.has(c.id) && !c.privatePaid);   // voorgeschoten kosten horen niet bij een eigen afschrijving
   const dayDiff = (a, b2) => Math.round((Date.parse(a) - Date.parse(b2)) / 86400000);
   const matchCost = (tx) => {
     let best = null;
@@ -149,7 +149,7 @@ async function importBank({ user, repo, body, now = new Date() }) {
       const l = list && bestMatch(list, descWords(tx.description));
       if (l) { tx.include = !!l.include; if (l.category) tx.category = l.category; if (l.noBon) tx.noBon = true; }
       if (tx.counterIban && ownIbans.has(String(tx.counterIban).toUpperCase().replace(/\s+/g, ''))) tx.include = false;
-      const c = tx.category !== 'prive' && matchCost(tx);
+      const c = !NOT_COSTS.includes(tx.category) && matchCost(tx);
       if (c) { tx.costId = c.id; tx.category = c.category; tx.include = true; taken.add(c.id); matched += 1; }
     }
     add.push(tx);
@@ -175,6 +175,27 @@ async function updateBankTransaction({ user, repo, params, body }) {
   const b = body || {}, next = { ...t };
   if (b.include !== undefined) { if (typeof b.include !== 'boolean') throw bad('Ongeldige keuze.'); next.include = b.include; }
   // noBon: voor deze afschrijving is geen bon nodig (bijvoorbeeld bankkosten of een abonnement met een factuur per mail); wordt per tegenrekening geleerd.
+  // settles: welke privé betaalde kostenposten deze overboeking (soort verrekening) terugbetaalt. Elke kostenpost hoogstens één keer, en
+  // samen niet meer dan het bedrag van de regel.
+  if (b.settles !== undefined) {
+    if (t.amount >= 0) throw bad('Alleen een afgeschreven regel kan voorgeschoten kosten terugbetalen.');
+    if (!Array.isArray(b.settles) || b.settles.length > 100 || b.settles.some((x) => typeof x !== 'string' || !ID.test(x))) throw bad('Ongeldige keuze.');
+    const ids = [...new Set(b.settles)];
+    if (ids.length) {
+      if (t.costId) throw bad('Deze regel hoort bij een kostenpost; haal die koppeling eerst weg.');
+      const costs = new Map((await repo.listCosts()).map((c) => [c.id, c]));
+      const others = new Set((await repo.listBankTx()).filter((x) => x.id !== t.id).flatMap((x) => x.settles || []));
+      for (const id of ids) {
+        const c = costs.get(id);
+        if (!c || !c.privatePaid) throw bad('Kies alleen kosten die privé betaald zijn.');
+        if (others.has(id)) throw bad(`"${c.description}" is al met een andere overboeking verrekend.`);
+      }
+      const sum = ids.reduce((x, id) => x + costs.get(id).amount, 0);
+      if (sum > -t.amount + 0.005) throw bad(`De gekozen bonnen (€ ${sum.toFixed(2).replace('.', ',')}) zijn samen meer dan de overboeking (€ ${(-t.amount).toFixed(2).replace('.', ',')}).`);
+      next.category = 'verrekening';
+    }
+    next.settles = ids;
+  }
   if (b.noBon !== undefined) {
     if (typeof b.noBon !== 'boolean') throw bad('Ongeldige keuze.');
     if (t.amount >= 0) throw bad('Alleen een afgeschreven regel heeft een bon.');
@@ -183,18 +204,22 @@ async function updateBankTransaction({ user, repo, params, body }) {
   if (b.category !== undefined) {
     if (t.amount >= 0) throw bad('Alleen afgeschreven regels hebben een soort kosten.');
     // 'prive': privé-opname (geld naar de gastouder zelf, haar 'loon'); telt niet als kosten maar staat apart in het jaaroverzicht.
-    if (b.category !== 'prive' && (typeof b.category !== 'string' || !(await categoryKeys(repo)).includes(b.category))) throw bad('Kies een soort kosten.');
+    // 'verrekening': terugbetaling van voorgeschoten kosten (privé betaalde bonnen, zie settles); ook geen kosten.
+    if (!NOT_COSTS.includes(b.category) && (typeof b.category !== 'string' || !(await categoryKeys(repo)).includes(b.category))) throw bad('Kies een soort kosten.');
     if (b.category === 'prive' && t.costId) throw bad('Een privé-opname kan niet bij een kostenpost horen. Haal eerst de kostenpost weg.');
+    if (b.category === 'verrekening' && t.costId) throw bad('Een verrekening kan niet bij een kostenpost horen. Haal eerst de kostenpost weg.');
     next.category = b.category;
+    if (b.category !== 'verrekening' && next.settles && next.settles.length) next.settles = [];   // geen verrekening meer: de bonnen staan weer open
   }
   if (b.costId !== undefined) {
     if (b.costId === null || b.costId === '') next.costId = null;
     else {
       if (t.amount >= 0) throw bad('Alleen een afgeschreven regel kan bij een kostenpost horen.');
-      if ((next.category || t.category) === 'prive') throw bad('Een privé-opname kan niet bij een kostenpost horen.');
+      if (NOT_COSTS.includes(next.category || t.category)) throw bad('Een privé-opname of verrekening kan niet bij een kostenpost horen.');
       const cost = typeof b.costId === 'string' && ID.test(b.costId) ? await repo.getCost(b.costId) : null;
       if (!cost) throw bad('Kies een kostenpost uit de lijst.');
       if ((await repo.listBankTx()).some((x) => x.costId === b.costId && x.id !== t.id)) throw bad('Deze kostenpost hoort al bij een andere bankregel.');
+      if (cost.privatePaid) throw bad('Deze kosten zijn privé betaald. Kies bij de terugbetaling de soort Verrekening en vink daar de bon aan.');
       next.costId = b.costId; next.category = cost.category;   // de soort komt van de kostenpost
     }
   }
