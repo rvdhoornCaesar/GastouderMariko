@@ -189,4 +189,15 @@ test('echte Knab-export: Afschrijvingen en Bijschrijvingen; leren van eerdere re
   await run(b.importBank, u, { body: { accountId: acc.id, content: KNAB2(['NL48KNAB0000000011;16-12-2026;EUR;Afschrijvingen;450;NL62BANK0000000012;Gezamenlijke rekening;16-12-2026;Overboeking;november 2026;;;;REF8;16-12-2026']) } });
   const dec = (await run(b.listBankTransactions, u, { query: { year: '2026' } })).jsonBody.transactions.find((t) => t.date === '2026-12-16');
   assert.deepEqual([dec.category, dec.include], ['prive', true]);
+  // Naar dezelfde rekening ook een vergoeding voor thuiswerk (kosten): de omschrijving bepaalt welke eerdere regel gaat voor.
+  await run(b.importBank, u, { body: { accountId: acc.id, content: KNAB2(['NL48KNAB0000000011;17-12-2026;EUR;Afschrijvingen;59,83;NL62BANK0000000012;Gezamenlijke rekening;17-12-2026;Overboeking;thuiswerkvergoeding, telefoon en internet november 2026;;;;REF9;17-12-2026']) } });
+  let list = (await run(b.listBankTransactions, u, { query: { year: '2026' } })).jsonBody.transactions;
+  const verg = list.find((t) => t.date === '2026-12-17');
+  assert.equal(verg.category, 'prive');   // nog niets beters geleerd: de laatste regel
+  await run(b.updateBankTransaction, u, { params: { id: verg.id }, body: { category: 'vergoeding' } });
+  await run(b.importBank, u, { body: { accountId: acc.id, content: KNAB2([
+    'NL48KNAB0000000011;16-01-2027;EUR;Afschrijvingen;480;NL62BANK0000000012;Gezamenlijke rekening;16-01-2027;Overboeking;december 2026;;;;REF10;16-01-2027',
+    'NL48KNAB0000000011;17-01-2027;EUR;Afschrijvingen;61,20;NL62BANK0000000012;Gezamenlijke rekening;17-01-2027;Overboeking;thuiswerkvergoeding, telefoon en internet december 2026;;;;REF11;17-01-2027']) } });
+  list = (await run(b.listBankTransactions, u, { query: { year: '2027' } })).jsonBody.transactions;
+  assert.deepEqual(list.map((t) => [t.date, t.category, t.include]).sort(), [['2027-01-16', 'prive', true], ['2027-01-17', 'vergoeding', true]]);
 });

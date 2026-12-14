@@ -6,6 +6,9 @@ const { COST_CATEGORIES } = require('./costs');
 
 // IBAN-controle (ISO 13616, mod 97): de eerste vier tekens naar achteren, letters worden getallen (A = 10 ... Z = 35), en de rest na delen
 // door 97 moet 1 zijn. Dit is de opvolger van de elfproef voor de oude Nederlandse rekeningnummers.
+// Woorden uit een omschrijving om regels te vergelijken: kleine letters, 3+ letters, zonder maanden en losse getallen.
+const MONTH_WORDS = new Set(['januari', 'februari', 'maart', 'april', 'mei', 'juni', 'juli', 'augustus', 'september', 'oktober', 'november', 'december', 'jan', 'feb', 'mrt', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'okt', 'nov', 'dec']);
+const descWords = (d) => [...new Set(String(d || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[^a-z]+/).filter((w) => w.length >= 3 && !MONTH_WORDS.has(w)))];
 const isIbanLike = (v) => /^[A-Z]{2}\d{2}/.test(v);
 function ibanOk(iban) {
   const s = (iban.slice(4) + iban.slice(0, 4)).replace(/[A-Z]/g, (c) => String(c.charCodeAt(0) - 55));
@@ -97,16 +100,25 @@ async function importBank({ user, repo, body, now = new Date() }) {
   if (rows.length > MAX_ROWS) throw bad(`Te veel regels (${rows.length}; hoogstens ${MAX_ROWS}). Exporteer een kortere periode.`);
   const all = await repo.listBankTx();
   const existing = new Set(all.map((t) => t.id));
-  // Leren van eerdere afschrijvingen met dezelfde tegenrekening (of zonder IBAN dezelfde naam): telt mee aan/uit en de soort kosten van
-  // de laatste zo'n regel. Zo hoeft een overboeking naar de eigen privérekening maar één keer uit gezet te worden. Overboekingen naar een
-  // eigen rekening die in de app staat, tellen nooit mee (geen kosten).
-  const ownIbans = new Set((await repo.listBankAccounts()).map((a) => String(a.iban || '').toUpperCase()).filter(Boolean));
+  // Leren van eerdere afschrijvingen met dezelfde tegenrekening (of zonder IBAN dezelfde naam): telt mee aan/uit en de soort kosten.
+  // Naar dezelfde rekening kan verschillend geld gaan (bijvoorbeeld het 'loon' als privé-opname en een vergoeding voor thuiswerk als kosten),
+  // dus de regel met de meest gelijkende omschrijving gaat voor (woorden; maanden, jaartallen en getallen tellen niet); zonder
+  // gelijke woorden de laatste regel zonder eigen woorden, en anders de laatste. Overboekingen naar een eigen rekening die in de app
+  // staat, tellen nooit mee (geen kosten).
+  const ownIbans = new Set((await repo.listBankAccounts()).map((a) => String(a.iban || '').toUpperCase().replace(/\s+/g, '')).filter(Boolean));
   const partyKey = (t) => (t.counterIban ? `iban:${String(t.counterIban).toUpperCase().replace(/\s+/g, '')}` : t.counterparty ? `naam:${String(t.counterparty).toLowerCase().trim()}` : null);
-  const learned = new Map();
+  const learned = new Map();   // partij -> eerdere regels (oud naar nieuw)
   for (const t of [...all].filter((x) => x.amount < 0).sort((x, y) => x.date.localeCompare(y.date) || String(x.at).localeCompare(String(y.at)))) {
     const k = partyKey(t);
-    if (k) learned.set(k, { include: t.include, category: t.category });
+    if (k) learned.set(k, [...(learned.get(k) || []), { include: t.include, category: t.category, words: descWords(t.description) }]);
   }
+  const bestMatch = (list, words) => {
+    let best = null, score = 0;
+    for (const l of list) { const n = l.words.filter((w) => words.includes(w)).length; if (n >= score && n > 0) { best = l; score = n; } }
+    if (best) return best;
+    const plain = list.filter((l) => !l.words.length);
+    return (words.length ? null : plain[plain.length - 1]) || list[list.length - 1];
+  };
   const seen = new Map(), add = [];
   for (const r of rows) {
     const key = [account.id, r.date, r.amount.toFixed(2), r.counterparty, r.description].join('|');
@@ -116,7 +128,8 @@ async function importBank({ user, repo, body, now = new Date() }) {
     const tx = { id, accountId: account.id, date: r.date, amount: r.amount, counterparty: r.counterparty, counterIban: r.counterIban || null, description: r.description,
       include: account.kind === 'zakelijk', category: r.amount < 0 ? 'overig' : null, costId: null, at: now.toISOString() };
     if (r.amount < 0) {
-      const l = learned.get(partyKey(tx));
+      const list = learned.get(partyKey(tx));
+      const l = list && bestMatch(list, descWords(tx.description));
       if (l) { tx.include = !!l.include; if (l.category) tx.category = l.category; }
       if (tx.counterIban && ownIbans.has(String(tx.counterIban).toUpperCase().replace(/\s+/g, ''))) tx.include = false;
     }

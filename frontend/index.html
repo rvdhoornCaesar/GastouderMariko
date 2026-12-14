@@ -3321,7 +3321,7 @@
   });
 
   // --- Module Financieel plus: kosten en jaaroverzicht (alleen de beheerder; zie backend/src/costs.js) ---
-  const COST_CAT = { speelgoed: 'Speelgoed en materiaal', eten: 'Eten en drinken', uitjes: 'Uitjes', inrichting: 'Inrichting en veiligheid', opleiding: 'Opleiding en certificaten', verzekering: 'Verzekeringen', communicatie: 'Telefoon en internet', vervoer: 'Vervoer', overig: 'Overig' };
+  const COST_CAT = { speelgoed: 'Speelgoed en materiaal', eten: 'Eten en drinken', uitjes: 'Uitjes', inrichting: 'Inrichting en veiligheid', opleiding: 'Opleiding en certificaten', verzekering: 'Verzekeringen', communicatie: 'Telefoon en internet', vergoeding: 'Vergoeding privé-kosten (thuiswerk, telefoon, internet)', vervoer: 'Vervoer', overig: 'Overig' };
   const costs = { year: null, list: [], recurring: [], edit: null, accounts: [], txs: [], bankEdit: null };
   const finPlus = () => hasModule('financieel') && can('costs:read');
   async function loadCosts(year) {
@@ -3588,19 +3588,20 @@
     const list = costs.txs.filter((t) => t.date.startsWith(`${year}-`) && (!f || t.accountId === f) && (!out || t.amount < 0) && (!onOnly || t.include));
     const yearCosts = costs.list.filter((c) => c.date.startsWith(`${year}-`));
     const linkedBy = new Map(costs.txs.filter((t) => t.costId).map((t) => [t.costId, t.id]));
-    const tot = list.filter((t) => t.amount < 0 && t.include).reduce((s2, t) => s2 - t.amount, 0);
+    const tot = list.filter((t) => t.amount < 0 && t.include && t.category !== 'prive').reduce((s2, t) => s2 - t.amount, 0);
     const dis = edit ? '' : ' disabled';
     $('btxList').innerHTML = !costs.txs.some((t) => t.date.startsWith(`${year}-`)) ? `<div class="empty">Nog geen bankregels in ${year}.</div>` : !list.length ? '<div class="empty">Geen regels met deze keuze.</div>'
       : `<table class="fin-table btx"><tr><th>Telt mee</th><th>Datum</th><th>Tegenpartij en omschrijving</th><th class="num">Bedrag</th><th>Soort / kostenpost</th><th></th></tr>${list.map((t) => {
         const cands = yearCosts.filter((c) => !linkedBy.has(c.id) || linkedBy.get(c.id) === t.id).sort((a, b) => Math.abs(a.amount + t.amount) - Math.abs(b.amount + t.amount) || a.date.localeCompare(b.date));
         const linked = t.costId && yearCosts.some((c) => c.id === t.costId);
-        return `<tr${t.include ? '' : ' class="off"'}><td><input type="checkbox" data-btxinc="${esc(t.id)}"${t.include ? ' checked' : ''}${dis} aria-label="Telt mee"></td><td style="white-space:nowrap">${nlDate(t.date)}</td>
+        const priv = t.amount < 0 && t.category === 'prive';
+        return `<tr${t.include || priv ? '' : ' class="off"'}><td>${priv ? '<span class="tag" title="Privé-opname: geen kosten, staat apart in het jaaroverzicht">privé</span>' : `<input type="checkbox" data-btxinc="${esc(t.id)}"${t.include ? ' checked' : ''}${dis} aria-label="Telt mee">`}</td><td style="white-space:nowrap">${nlDate(t.date)}</td>
         <td style="min-width:180px;overflow-wrap:anywhere"><strong>${esc(t.counterparty || '–')}</strong>${t.description ? `<small style="display:block;color:var(--muted)">${esc(t.description)}</small>` : ''}${costs.accounts.length > 1 ? `<small style="display:block;color:var(--muted)">${esc(accName(t.accountId))}</small>` : ''}</td>
         <td class="num" style="white-space:nowrap">${t.amount < 0 ? `− ${euro(-t.amount)}` : `+ ${euro(t.amount)}`}</td>
         <td>${t.amount < 0 ? `<select data-btxcat="${esc(t.id)}"${dis || (linked ? ' disabled title="De soort komt van de gekoppelde kostenpost"' : '')}>${Object.entries(COST_CAT).map(([k, l]) => `<option value="${k}"${k === t.category ? ' selected' : ''}>${esc(l)}</option>`).join('')}<option value="prive"${t.category === 'prive' ? ' selected' : ''}>Privé-opname (geen kosten)</option></select>
           <select data-btxlink="${esc(t.id)}"${dis} style="margin-top:4px"><option value="">Geen kostenpost</option>${cands.map((c) => `<option value="${esc(c.id)}"${c.id === t.costId ? ' selected' : ''}>${esc(`${nlDate(c.date)} ${c.description} (${euro(c.amount)})`)}</option>`).join('')}</select>` : '<small style="color:var(--muted)">bijgeschreven</small>'}</td>
         <td>${edit ? `<button class="link" type="button" data-btxdel="${esc(t.id)}" title="Verwijderen">✕</button>` : ''}</td></tr>`;
-      }).join('')}<tr><th colspan="3">Afgeschreven en telt mee</th><th class="num">${euro(tot)}</th><th colspan="2"></th></tr></table>`;
+      }).join('')}<tr><th colspan="3">Afgeschreven en telt mee (zonder privé)</th><th class="num">${euro(tot)}</th><th colspan="2"></th></tr></table>`;
   }
   ['btxFilterAcc', 'btxOnlyOut', 'btxOnlyOn'].forEach((id) => $(id).addEventListener('change', () => renderBank(fin.year)));
   const bankReload = async () => { costs.year = null; await renderFin(); };
