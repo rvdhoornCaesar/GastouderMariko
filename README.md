@@ -139,7 +139,7 @@ Zonder `ENABLE_EMAIL` blijft alles zoals het was en staat de link *Wachtwoord ve
 ### Bonnetjes herkennen (Document Intelligence)
 De Bicep maakt een *Document Intelligence*-resource (Azure AI, kind `FormRecognizer`, model `prebuilt-receipt`) pas aan als de GitHub-variabele **`ENABLE_RECEIPTS=true`** staat in de omgeving. Het endpoint en de sleutel gaan als app settings (`DOCINTEL_ENDPOINT`, `DOCINTEL_KEY`) naar de functions. Eenmalig:
 1. **Resourceprovider registreren:** Azure-portal → *Abonnementen* → je abonnement → *Resourceproviders* → `Microsoft.CognitiveServices` → *Registreren* (of `az provider register --namespace Microsoft.CognitiveServices`).
-2. **Variabele zetten:** GitHub → *Settings → Environments → production* → variabele `ENABLE_RECEIPTS` = `true`, en deploy.
+2. **Aanzetten:** voor **production** staat het aan in `.github/workflows/deploy.yml` (`receipts: true`); de eerstvolgende productie-deploy maakt de resource aan. Voor een andere omgeving kan het met de GitHub-variabele `ENABLE_RECEIPTS` = `true`.
 3. **Prijs:** standaard **F0** (gratis, 500 pagina's per maand, alleen de eerste 2 pagina's van een pdf). Er mag maar **één gratis** Document Intelligence per abonnement zijn; wil je het ook op test, zet daar dan `RECEIPTS_SKU` = `S0` (betalen per pagina, ongeveer € 0,01 per bon) of laat test uit.
 
 Zonder `ENABLE_RECEIPTS` blijft alles zoals het was: je kunt bonnen toevoegen, maar ze worden niet gelezen. De bon wordt voor het lezen naar de resource in de eigen Azure-omgeving (West-Europa) gestuurd en daar niet bewaard.

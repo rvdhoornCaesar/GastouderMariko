@@ -17,6 +17,11 @@ on:
         required: false
         type: string
         default: ''
+      receipts:
+        description: Bonnetjes herkennen (Document Intelligence) aan; kan ook met de GitHub-variabele ENABLE_RECEIPTS=true
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   id-token: write
@@ -51,7 +56,7 @@ jobs:
           ENABLE_EMAIL: ${{ vars.ENABLE_EMAIL == 'true' && 'true' || 'false' }}
           EMAIL_DOMAIN: ${{ inputs.email_domain }}
           EMAIL_DOMAIN_VERIFIED: ${{ vars.EMAIL_DOMAIN_VERIFIED == 'true' && 'true' || 'false' }}
-          ENABLE_RECEIPTS: ${{ vars.ENABLE_RECEIPTS == 'true' && 'true' || 'false' }}
+          ENABLE_RECEIPTS: ${{ (inputs.receipts || vars.ENABLE_RECEIPTS == 'true') && 'true' || 'false' }}
           RECEIPTS_SKU: ${{ vars.RECEIPTS_SKU == 'S0' && 'S0' || 'F0' }}
         run: |
           if [ -z "$ALLOWED_USERS" ]; then echo "::error::Stel de variabele ALLOWED_USERS in voor environment $ENVIRONMENT."; exit 1; fi
