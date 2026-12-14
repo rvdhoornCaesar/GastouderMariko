@@ -95,3 +95,19 @@ test('terugkerende kosten: toevoegen, wijzigen en verwijderen, met controle van 
   assert.equal((await run(c.deleteRecurringCost, u, { params: { id: r.id } })).status, 204);
   assert.deepEqual((await run(c.listRecurringCosts, u)).jsonBody.recurring, []);
 });
+
+test('terugkerende kosten: vaste verdeling (zakelijk deel en privé betaald)', async () => {
+  const u = beheerder('costf');
+  const body = { start: '2026-01-05', interval: 'maand', amount: '12,99', category: 'vergoeding', description: 'Streamingdienst' };
+  const plain = (await run(c.createRecurringCost, u, { body })).jsonBody;
+  assert.deepEqual([plain.pct, plain.private], [100, false]);
+  for (const pct of [0, -5, 101, 'veel']) await assert.rejects(run(c.createRecurringCost, u, { body: { ...body, pct } }), { status: 400 });
+  await assert.rejects(run(c.createRecurringCost, u, { body: { ...body, private: 'ja' } }), { status: 400 });
+  const r = (await run(c.createRecurringCost, u, { body: { ...body, pct: '25%', private: true } })).jsonBody;
+  assert.deepEqual([r.pct, r.private, r.amount], [25, true, 12.99]);
+  const upd = (await run(c.updateRecurringCost, u, { params: { id: r.id }, body: { ...body, pct: '33,5', private: true } })).jsonBody;
+  assert.deepEqual([upd.pct, upd.private], [33.5, true]);
+  // een oude rij zonder de velden blijft bruikbaar; bij wijzigen komen de standaardwaarden erbij
+  const old = (await run(c.updateRecurringCost, u, { params: { id: plain.id }, body })).jsonBody;
+  assert.deepEqual([old.pct, old.private], [100, false]);
+});
