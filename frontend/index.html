@@ -494,7 +494,7 @@
         <div id="costEndBox" hidden><label for="costEnd">Tot en met (optioneel)</label><input type="date" id="costEnd"></div>
         <div id="costPctBox" hidden><label for="costPct">Zakelijk deel (%)</label><input type="text" inputmode="decimal" id="costPct" placeholder="100"></div>
         <div id="costPrivBox" hidden style="display:flex;align-items:end"><label style="display:flex;gap:6px;align-items:center;margin:0 0 8px;width:auto"><input type="checkbox" id="costPrivate"> Privé betaald (de opvang vergoedt het zakelijke deel)</label></div>
-        <div class="wide" id="costFileBox"><label for="costFile">Foto of pdf van de bon (optioneel)</label><input type="file" id="costFile" accept="image/*,application/pdf,.pdf,.heic"><small class="hint" id="costScan" style="display:block"></small></div>
+        <div class="wide" id="costFileBox"><label for="costFile">Foto of pdf van de bon (optioneel)</label><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><button class="btn secondary small" type="button" id="costCamBtn">📷 Foto maken</button><input type="file" id="costCam" accept="image/*" capture="environment" hidden><input type="file" id="costFile" accept="image/*,application/pdf,.pdf,.heic" style="flex:1;min-width:180px"></div><small class="hint" id="costScan" style="display:block"></small></div>
         <div class="wide" id="costDocBox"><label for="costDoc">Of een bon of factuur die al in Documenten staat</label><select id="costDoc"></select></div>
         <div class="wide hint" id="costForTx" hidden></div>
         <div class="wide" style="display:flex;gap:6px"><button class="btn" id="costSave">Toevoegen</button><button class="btn secondary" type="button" id="costCancel" hidden>Annuleren</button></div>
@@ -517,7 +517,7 @@
       <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:6px 0">
         <select id="btxFilterAcc" style="max-width:220px"></select>
         <select id="btxFilterCat" style="max-width:220px" aria-label="Soort"></select>
-        <select id="btxFilterBon" style="max-width:160px" aria-label="Bon"><option value="">Met en zonder bon</option><option value="met">Met bon</option><option value="zonder">Zonder bon</option></select>
+        <select id="btxFilterBon" style="max-width:160px" aria-label="Bon"><option value="">Alle (bon)</option><option value="met">Met bon</option><option value="zonder">Bon ontbreekt</option><option value="niet">Geen bon nodig</option></select>
         <label style="display:flex;gap:6px;align-items:center;margin:0;width:auto;white-space:nowrap"><input type="checkbox" id="btxOnlyOut" checked> Alleen afgeschreven</label>
         <label style="display:flex;gap:6px;align-items:center;margin:0;width:auto;white-space:nowrap"><input type="checkbox" id="btxOnlyOn"> Alleen wat meetelt</label>
       </div>
@@ -3676,7 +3676,7 @@
     const catOfTx = (t) => (costOfTx(t) || t).category;
     const hasBon = (t) => { const c = costOfTx(t); return !!(c && c.documentId && docs.some((d) => d.id === c.documentId)); };
     const list = costs.txs.filter((t) => t.date.startsWith(`${year}-`) && (!f || t.accountId === f) && (!out || t.amount < 0) && (!onOnly || t.include)
-      && (!fc || (t.amount < 0 && catOfTx(t) === fc)) && (!fb || (t.amount < 0 && (fb === 'met') === hasBon(t))));
+      && (!fc || (t.amount < 0 && catOfTx(t) === fc)) && (!fb || (t.amount < 0 && t.category !== 'prive' && (fb === 'met' ? hasBon(t) : fb === 'niet' ? !hasBon(t) && !!t.noBon : !hasBon(t) && !t.noBon))));
     const linkedBy = new Map(costs.txs.filter((t) => t.costId).map((t) => [t.costId, t.id]));
     const tot = list.filter((t) => t.amount < 0 && t.include && t.category !== 'prive').reduce((s2, t) => s2 - t.amount, 0);
     const dis = edit ? '' : ' disabled';
@@ -3692,7 +3692,9 @@
           ${cands.length ? `<select data-btxlink="${esc(t.id)}"${dis} style="margin-top:4px" title="Hoort deze regel bij kosten die je zelf hebt ingevoerd (bijvoorbeeld met een bon)? Kies die dan: dan telt alleen de kostenpost."><option value="">${t.costId ? 'Niet koppelen' : 'Niet gekoppeld (telt zelf mee)'}</option>${cands.map((c) => `<option value="${esc(c.id)}"${c.id === t.costId ? ' selected' : ''}>${esc(`${Math.abs(c.amount + t.amount) < 0.005 ? '✓ ' : ''}${nlDate(c.date)} ${c.description} (${euro(c.amount)})`)}</option>`).join('')}</select>` : ''}` : '<small style="color:var(--muted)">bijgeschreven</small>'}</td>
         <td style="white-space:nowrap">${(() => { const lc = linked && yearCosts.find((c) => c.id === t.costId), bd = lc && lc.documentId && docs.find((x) => x.id === lc.documentId);
           return bd ? `<button class="link" type="button" data-btxbon="${esc(bd.id)}" title="Bon openen: ${esc(bd.title)}">🧾</button>`
-            : edit && t.amount < 0 && !priv && bonOk() ? `<button class="link" type="button" data-btxaddbon="${esc(t.id)}" title="Bon toevoegen">＋🧾</button>` : ''; })()}${edit ? `<button class="link" type="button" data-btxdel="${esc(t.id)}" title="Verwijderen">✕</button>` : ''}</td></tr>`;
+            : t.amount >= 0 || priv ? ''
+            : t.noBon ? `<button class="link" type="button" data-btxnobon="${esc(t.id)}"${edit ? ' title="Klik om toch een bon te vragen"' : ' disabled'} style="font-size:.8em;color:var(--muted)">geen bon nodig</button>`
+            : edit ? `${bonOk() ? `<button class="link" type="button" data-btxaddbon="${esc(t.id)}" title="Bon toevoegen">＋🧾</button>` : ''}<button class="link" type="button" data-btxnobon="${esc(t.id)}" title="Geen bon nodig (bijvoorbeeld bankkosten)" style="font-size:.8em">geen nodig</button>` : ''; })()}${edit ? `<button class="link" type="button" data-btxdel="${esc(t.id)}" title="Verwijderen">✕</button>` : ''}</td></tr>`;
       }).join('')}<tr><th colspan="3">Afgeschreven en telt mee (zonder privé)</th><th class="num">${euro(tot)}</th><th colspan="2"></th></tr></table>`;
   }
   ['btxFilterAcc', 'btxFilterCat', 'btxFilterBon', 'btxOnlyOut', 'btxOnlyOn'].forEach((id) => $(id).addEventListener('change', () => renderBank(fin.year)));
@@ -3724,6 +3726,12 @@
     const bon = ev.target.dataset.btxbon, addBon = ev.target.dataset.btxaddbon;
     if (bon) { const doc = docs.find((x) => x.id === bon); if (doc) downloadDoc(doc); return; }
     if (addBon) { bonForTx(costs.txs.find((t) => t.id === addBon)); return; }
+    const nb = ev.target.dataset.btxnobon;
+    if (nb) {
+      const t = costs.txs.find((x) => x.id === nb), r = t && await guard(() => api('PUT', `bank/transactions/${nb}`, { noBon: !t.noBon }));
+      if (r) { costs.txs = costs.txs.map((x) => (x.id === nb ? r : x)); renderBank(fin.year); }
+      return;
+    }
     const id = ev.target.dataset.btxdel;
     if (!id) return;
     if (await guard(() => api('DELETE', `bank/transactions/${id}`).then(() => true))) { costs.txs = costs.txs.filter((t) => t.id !== id); await renderFin(); }
@@ -3775,6 +3783,14 @@
     $('costEndBox').hidden = !r; $('costPctBox').hidden = !r; $('costPrivBox').hidden = !r; $('costDateLabel').textContent = r ? 'Eerste keer' : 'Datum';
     $('costDocBox').hidden = !hasModule('documenten') || r; $('costFileBox').hidden = !bonOk() || r;
   };
+  // Foto maken: opent op de telefoon direct de camera; de foto gaat in het gewone bestandsveld (en wordt dan ook gelezen).
+  $('costCamBtn').onclick = () => $('costCam').click();
+  $('costCam').addEventListener('change', () => {
+    const f = $('costCam').files[0];
+    if (!f) return;
+    const dt = new DataTransfer(); dt.items.add(f); $('costFile').files = dt.files; $('costCam').value = '';
+    $('costFile').dispatchEvent(new Event('change'));
+  });
   // Bon herkennen (Azure AI Document Intelligence, als dat is ingesteld): winkel, datum en totaal vooraf invullen. Bij een bon achteraf bij een
   // bankregel komen datum en bedrag van de bank; dan alleen een waarschuwing als het bedrag op de bon anders is.
   $('costFile').addEventListener('change', async () => {
