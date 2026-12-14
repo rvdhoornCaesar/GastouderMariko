@@ -531,12 +531,12 @@
       <div id="bankList"></div>
       <form id="bankForm" class="grid2" style="margin-top:10px">
         <div><label for="bankName">Naam</label><input type="text" id="bankName" maxlength="60" placeholder="Bijvoorbeeld Knab" required></div>
-        <div><label for="bankIban">IBAN (optioneel)</label><input type="text" id="bankIban" maxlength="40"></div>
+        <div><label for="bankIban">IBAN of rekeningnummer (optioneel)</label><input type="text" id="bankIban" maxlength="40"></div>
         <div class="wide"><label for="bankKind">Soort rekening</label><select id="bankKind"><option value="zakelijk">Zakelijk: alleen voor de opvang, elke regel telt mee</option><option value="gemengd">Gemengd: ook privé, je kiest zelf welke regels meetellen</option></select></div>
         <div class="wide" style="display:flex;gap:6px"><button class="btn" id="bankSave">Rekening toevoegen</button><button class="btn secondary" type="button" id="bankCancel" hidden>Annuleren</button></div>
       </form>
       <div class="err" id="bankErr"></div>
-      <p class="hint">Met een IBAN controleert de import of het afschrift van deze rekening is.</p>
+      <p class="hint">Een IBAN wordt gecontroleerd op tikfouten (het controlegetal), en de import kijkt dan of het afschrift van deze rekening is. Een spaarrekening staat in de export van de bank soms alleen met een nummer (zoals 12345678): dat mag ook. Overboekingen naar een rekening die hier staat, tellen niet als kosten.</p>
     </div>
     <div class="actions noprint"><button class="btn secondary" id="finPrint">Afdrukken</button></div>
   </section>

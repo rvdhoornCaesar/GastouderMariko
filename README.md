@@ -281,7 +281,7 @@ Staat de module *Financieel plus* aan (Admin → Organisaties → *Modules en pr
 - **Kosten:** de lijst van het gekozen jaar, met eerst *Terugkerend* (met het bedrag in dat jaar) en dan *Eenmalig* (nieuwste eerst), met ✎ (wijzigen) en ✕ (verwijderen).
 - **Rechten:** `costs:read` en `costs:write`, alleen voor de beheerder, plus `perm.requireModule(user, 'financieel')`. Staat de module uit, dan blijven de kosten bewaard maar zijn ze niet te zien (403).
 - **Opslag:** één rij per kostenpost in de instellingentabel (RowKey `cost:<id>`, terugkerend `rcost:<id>`, bankrekening `bank:<id>`, bankregel `btx:<id>`), dus in de back-up, het herstel per administratie en de JSON-export (`costs`, `recurringCosts`, `bankAccounts`, `bankTransactions`).
-- **Bankrekeningen:** voeg rekeningen toe met een naam, optioneel het IBAN, en de soort:
+- **Bankrekeningen:** voeg rekeningen toe met een naam, optioneel het IBAN of een rekeningnummer, en de soort. Een IBAN wordt gecontroleerd (mod 97, de opvolger van de elfproef; een Nederlands IBAN heeft 18 tekens). Een rekeningnummer van alleen cijfers (zoals een spaarrekening, die in de Knab-export zonder IBAN staat) mag ook, zonder controle en zonder de controle bij het importeren:
   - *Zakelijk* betekent alleen voor de opvang: na het importeren telt elke regel mee.
   - *Gemengd* betekent ook privé: na het importeren staat elke regel uit en zet je zelf aan wat bij de opvang hoort.
   - Verwijderen haalt ook de geïmporteerde regels van die rekening weg; handmatige kosten blijven staan.

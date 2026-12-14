@@ -4,6 +4,16 @@ const perm = require('./permissions');
 const { parseStatement } = require('./bankparse');
 const { COST_CATEGORIES } = require('./costs');
 
+// IBAN-controle (ISO 13616, mod 97): de eerste vier tekens naar achteren, letters worden getallen (A = 10 ... Z = 35), en de rest na delen
+// door 97 moet 1 zijn. Dit is de opvolger van de elfproef voor de oude Nederlandse rekeningnummers.
+const isIbanLike = (v) => /^[A-Z]{2}\d{2}/.test(v);
+function ibanOk(iban) {
+  const s = (iban.slice(4) + iban.slice(0, 4)).replace(/[A-Z]/g, (c) => String(c.charCodeAt(0) - 55));
+  let rest = 0;
+  for (const d of s) rest = (rest * 10 + Number(d)) % 97;
+  return rest === 1;
+}
+
 // Module Financieel plus, deel 3: bankrekeningen en afschriften importeren (alleen de beheerder, net als kosten).
 // - Een rekening is 'zakelijk' (alleen voor de opvang: elke regel telt mee) of 'gemengd' (ook privé: na het importeren staat elke regel
 //   uit en zet de gastouder aan wat bij de opvang hoort).
@@ -25,7 +35,13 @@ function parseAccount(b = {}) {
   if (name.length > 60) throw bad('De naam is te lang (hoogstens 60 tekens).');
   if (!KINDS.includes(b.kind)) throw bad('Kies of de rekening zakelijk of gemengd is.');
   const iban = clean(b.iban).replace(/\s/g, '').toUpperCase() || null;
-  if (iban && !/^[A-Z]{2}\d{2}[A-Z0-9]{8,30}$/.test(iban)) throw bad('Dit is geen geldig IBAN.');
+  // Een IBAN (begint met landcode en twee cijfers) wordt gecontroleerd; een ander rekeningnummer (zoals van een spaarrekening, die in
+  // de export van de bank vaak zonder IBAN staat) mag ook, zonder controle.
+  if (iban && isIbanLike(iban)) {
+    if (!/^[A-Z]{2}\d{2}[A-Z0-9]{8,30}$/.test(iban)) throw bad('Dit is geen geldig IBAN.');
+    if (iban.startsWith('NL') && iban.length !== 18) throw bad('Een Nederlands IBAN heeft 18 tekens (zoals NL12 BANK 0123 4567 89).');
+    if (!ibanOk(iban)) throw bad('Dit IBAN klopt niet: het controlegetal past niet. Controleer de cijfers.');
+  } else if (iban && !/^[0-9.-]{3,34}$/.test(iban)) throw bad('Vul een IBAN in (zoals NL12 BANK 0123 4567 89) of een rekeningnummer van alleen cijfers.');
   return { name, kind: b.kind, iban };
 }
 const accountOf = async (repo, id) => {
@@ -73,7 +89,7 @@ async function importBank({ user, repo, body, now = new Date() }) {
   try { rows = parseStatement(b.content); } catch (e) { throw bad(e.message); }
   if (!rows.length) throw bad('In dit bestand staan geen regels die te lezen zijn.');
   // Staan er meer rekeningen in het bestand, dan alleen die van deze rekening; is het een andere rekening, dan weigeren.
-  if (account.iban && rows.some((r) => r.ownIban)) {
+  if (account.iban && isIbanLike(account.iban) && rows.some((r) => r.ownIban)) {
     const mine = rows.filter((r) => r.ownIban.toUpperCase() === account.iban);
     if (!mine.length) throw bad(`Dit afschrift is niet van ${account.name} (${account.iban}).`);
     rows = mine;
@@ -177,4 +193,4 @@ async function deleteBankTransaction({ user, repo, params }) {
   return { status: 204 };
 }
 
-module.exports = { listBankAccounts, createBankAccount, updateBankAccount, deleteBankAccount, importBank, listBankTransactions, updateBankTransaction, deleteBankTransaction };
+module.exports = { ibanOk, listBankAccounts, createBankAccount, updateBankAccount, deleteBankAccount, importBank, listBankTransactions, updateBankTransaction, deleteBankTransaction };
