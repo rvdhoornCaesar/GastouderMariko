@@ -115,6 +115,16 @@
   .link.back { margin-bottom: 10px; padding-left: 0; }
   .flag { color: var(--danger); font-size: .8rem; }
   .subhead { font-size: .95rem; margin: 16px 0 2px; }
+  .notice { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--accent, #e07a5f); border-radius: 8px; padding: 8px 12px; margin: 10px 0; font-size: .9rem; display: flex; gap: 8px; align-items: flex-start; }
+  .notice .grow { flex: 1; min-width: 0; }
+  .notice button.link { padding: 0; }
+  .entry.flash { outline: 2px solid var(--accent, #e07a5f); outline-offset: 2px; border-radius: 6px; }
+  .tag.new { background: var(--accent, #e07a5f); color: #fff; }
+  .docfolder { border-top: 1px solid var(--line, #e5e5e5); }
+  .docfolder > summary { cursor: pointer; padding: 8px 0; font-weight: 600; }
+  .docfolder > summary small { font-weight: normal; color: var(--muted); }
+  .docfolder.sub { margin-left: 14px; border-top: 0; }
+  .docfolder.sub > summary { padding: 4px 0; font-weight: 500; }
   label.chk { display: flex; gap: 8px; align-items: center; color: var(--ink); font-size: 1rem; margin: 0; }
   label.chk input { width: auto; }
   .past .who { color: var(--muted); font-weight: 400; }
@@ -338,6 +348,7 @@
 
 <main id="app" hidden>
   <div class="warn noprint" id="reminderBanner" hidden style="margin:10px 0"></div>
+  <div class="notice noprint" id="newDocsBanner" hidden role="status"></div>
   <div class="warn noprint" id="onboardBanner" hidden style="margin:10px 0"><strong>Eerste stap:</strong> kies bij Instellingen je gastouderbureau(s). <button class="btn small" id="onboardGo" type="button" style="margin-left:8px">Naar Instellingen</button></div>
   <!-- UREN -->
   <section id="tab-uren">
@@ -508,7 +519,8 @@
     </div>
     <div class="card noprint" id="payCard" hidden>
       <h2 id="payTitle"></h2>
-      <p class="hint">Koppel de uitbetalingen van het bureau aan kinderen en maanden. De app stelt een koppeling voor: een bedrag dat past bij wat er voor een kind (of samen voor kinderen uit hetzelfde gezin) nog openstaat, en wat je eerder koppelde bij dezelfde tegenrekening of hetzelfde betalingsnummer. Een betaling kun je ook zelf verdelen, bijvoorbeeld bij een deelbetaling. Is een maand voor een kind helemaal betaald, dan krijgt het de status <em>betaald</em>.</p>
+      <p class="hint">Koppel de uitbetalingen van het bureau aan kinderen en maanden. De app stelt een koppeling voor: een bedrag dat past bij wat er voor een kind (of samen voor kinderen uit hetzelfde gezin) nog openstaat, en wat je eerder koppelde bij dezelfde tegenrekening of hetzelfde betalingsnummer. Werkt het bureau met Portabase, haal dan eerst de uitbetalingen op: de app herkent dan het betalingsnummer (zoals B26.01354) in de omschrijving van de bank en weet om welke maand en welk gezin het gaat; de uitbetalingsspecificaties komen bij Documenten. Een betaling kun je ook zelf verdelen, bijvoorbeeld bij een deelbetaling. Is een maand voor een kind helemaal betaald, dan krijgt het de status <em>betaald</em>.</p>
+      <div id="ppBox" hidden style="margin:0 0 10px"><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center" id="ppButtons"></div><small id="ppInfo" style="color:var(--muted)"></small><div class="ok" id="ppOk"></div><div class="err" id="ppErr"></div></div>
       <div style="display:flex;margin:0 0 6px"><label style="display:flex;gap:6px;align-items:center;margin:0;width:auto;white-space:nowrap"><input type="checkbox" id="payShowAll"> Ook gekoppelde en overgeslagen regels tonen</label></div>
       <div class="scrollx" id="payList"></div>
       <h3 class="subhead">Ontvangen per kind</h3>
@@ -547,7 +559,12 @@
     </form>
     <div class="card">
       <h2>Documenten</h2>
+      <div id="dlBox" hidden style="margin:0 0 10px"><div style="display:flex;gap:6px;flex-wrap:wrap" id="dlButtons"></div><small style="color:var(--muted)">Jaaroverzichten, kwalificaties (met de datum <em>geldig tot</em> als vervaldatum), algemene documenten en formulieren van het bureau. Na het openen van de app kijkt de app zelf ook (hoogstens eens per 6 uur); wat nieuw is, krijgt het label <em>nieuw</em>.</small><div class="ok" id="dlOk"></div><div class="err" id="dlErr"></div></div>
       <div id="docWarn"></div>
+      <div class="grid2" style="margin-bottom:8px">
+        <div><label for="docSearch">Zoeken</label><input type="search" id="docSearch" placeholder="Naam, soort, kind of notitie" autocomplete="off"></div>
+        <div><label for="docTypeFilter">Soort</label><select id="docTypeFilter"></select></div>
+      </div>
       <div id="docList"></div>
     </div>
   </section>
@@ -3123,8 +3140,10 @@
 
   // --- Module Documenten (alleen als de module aanstaat voor de organisatie; zie backend/src/documents.js) ---
   const hasModule = (key) => !!(me && (me.modules || []).includes(key));
-  const DOC_CAT = { ri: 'Risico-inventarisatie (RI)', beleidsplan: 'Pedagogisch beleids- of ontwikkelplan', vluchtplan: 'Vluchtplan', betaalbewijs: 'Betaalbewijs', vog: 'VOG', ehbo: 'EHBO-certificaat', contract: 'Contract', bon: 'Bon of factuur (kosten)', overig: 'Overig' };
+  const DOC_CAT = { ri: 'Risico-inventarisatie (RI)', beleidsplan: 'Pedagogisch beleids- of ontwikkelplan', vluchtplan: 'Vluchtplan', betaalbewijs: 'Betaalbewijs', vog: 'VOG', ehbo: 'EHBO-certificaat', kwalificatie: 'Diploma\'s en kwalificaties', inspectie: 'Inspectierapporten (GGD)', contract: 'Contract', bon: 'Bon of factuur (kosten)', uitbetaling: 'Uitbetalingen van het bureau', jaaroverzicht: 'Jaaroverzichten van het bureau', bureau: 'Algemene documenten van het bureau', formulier: 'Formulieren', overig: 'Overig' };
   let docs = [], docEdit = null;
+  const docOpen = new Set();   // mappen die open staan (blijven open na opnieuw tekenen)
+  const normText = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
   const kb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1).replace('.', ',')} MB` : `${Math.max(1, Math.round(n / 1024))} kB`);
   const daysUntil = (d) => Math.round((new Date(d + 'T12:00') - new Date(iso(new Date()) + 'T12:00')) / 86400000);
   async function loadDocs() {
@@ -3140,6 +3159,7 @@
   }
   function renderDocs() {
     const edit = can('documents:write');
+    renderDlBox(); renderNewDocs();
     $('docForm').hidden = !edit;
     const kidName = (id) => { const c = state.children.find((x) => x.id === id); return c ? c.name : ''; };
     if (edit) {
@@ -3152,12 +3172,101 @@
     // Vervaldatums: verlopen of binnen 60 dagen.
     const due = docs.filter((d) => d.expires && daysUntil(d.expires) <= 60).sort((a, b) => a.expires.localeCompare(b.expires));
     $('docWarn').innerHTML = due.map((d) => { const n = daysUntil(d.expires); return `<div class="${n < 0 ? 'err' : 'warn'}" style="margin-bottom:6px">${esc(d.title)}: ${n < 0 ? `verlopen op ${nlDate(d.expires)}` : n === 0 ? 'verloopt vandaag' : `verloopt over ${n} dag${n === 1 ? '' : 'en'} (${nlDate(d.expires)})`}.</div>`; }).join('');
-    const groups = Object.keys(DOC_CAT).map((k) => [k, docs.filter((d) => d.category === k)]).filter(([, l]) => l.length);
-    $('docList').innerHTML = groups.length ? groups.map(([k, l]) => `<h3 class="subhead">${esc(DOC_CAT[k])}</h3>${l.map((d) => `<div class="entry" style="flex-wrap:wrap"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(d.title)}${d.expires ? `<span class="tag">tot ${nlDate(d.expires)}</span>` : ''}</div>
+    // Mappen per soort (in- en uitklapbaar); een grote map per jaar. Zoeken gaat door alles heen: titel, bestandsnaam, soort, kind en notitie.
+    const tf = $('docTypeFilter'), tcur = tf.value;
+    const nNew = docs.filter((d) => d.unseen).length;
+    tf.innerHTML = `<option value="">Alle soorten</option>${nNew ? `<option value="__new">Alleen nieuw (${nNew})</option>` : ''}${Object.entries(DOC_CAT).filter(([k]) => docs.some((d) => d.category === k)).map(([k, l]) => `<option value="${k}">${esc(l)} (${docs.filter((d) => d.category === k).length})</option>`).join('')}`;
+    tf.value = [...tf.options].some((o) => o.value === tcur) ? tcur : '';
+    const q = normText($('docSearch').value), only = tf.value;
+    const hay = (d) => normText([d.title, d.fileName, DOC_CAT[d.category], kidName(d.childId), d.note].join(' '));
+    const hits = docs.filter((d) => (!only || d.category === only || (only === '__new' && d.unseen)) && (!q || q.split(' ').every((w) => hay(d).includes(w))));
+    const yearOf = (d) => (d.period || d.at || '').slice(0, 4);
+    const item = (d) => `<div class="entry" data-docid="${esc(d.id)}" style="flex-wrap:wrap"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(d.title)}${d.unseen ? '<span class="tag new">nieuw</span>' : ''}${d.expires ? `<span class="tag">tot ${nlDate(d.expires)}</span>` : ''}</div>
       <div class="meta">${esc(d.fileName)} · ${kb(d.size)}${d.childId ? ` · ${esc(kidName(d.childId) || 'kind verwijderd')}` : ''} · ${nlDate(d.at.slice(0, 10))}</div>${d.note ? `<div class="meta note">${esc(d.note)}</div>` : ''}</div>
-      <div class="act"><button class="btn secondary small" type="button" data-docdl="${esc(d.id)}">Downloaden</button>${edit ? `<button class="link" type="button" data-docedit="${esc(d.id)}" title="Wijzigen">✎</button><button class="link" type="button" data-docdel="${esc(d.id)}" title="Verwijderen">✕</button>` : ''}</div></div>`).join('')}`).join('')
-      : '<div class="empty">Nog geen documenten.</div>';
+      <div class="act"><button class="btn secondary small" type="button" data-docdl="${esc(d.id)}">Downloaden</button>${edit ? `<button class="link" type="button" data-docedit="${esc(d.id)}" title="Wijzigen">✎</button><button class="link" type="button" data-docdel="${esc(d.id)}" title="Verwijderen">✕</button>` : ''}</div></div>`;
+    const sorted = (l) => [...l].sort((a, b) => String(b.period || '').localeCompare(String(a.period || '')) || a.title.localeCompare(b.title, 'nl', { numeric: true }));
+    const open = !!(q || only);
+    const groups = Object.keys(DOC_CAT).map((k) => [k, hits.filter((d) => d.category === k)]).filter(([, l]) => l.length);
+    $('docList').innerHTML = !docs.length ? '<div class="empty">Nog geen documenten.</div>' : !groups.length ? '<div class="empty">Geen documenten gevonden.</div>'
+      : groups.map(([k, l]) => {
+        const years = [...new Set(l.map(yearOf))].sort().reverse();
+        const body = l.length > 10 && years.length > 1 && !q
+          ? years.map((y, yi) => { const ly = l.filter((d) => yearOf(d) === y); return `<details class="docfolder sub"${yi === 0 ? ' open' : ''}><summary>${esc(y || 'Zonder jaar')} <small>(${ly.length})</small></summary>${sorted(ly).map(item).join('')}</details>`; }).join('')
+          : sorted(l).map(item).join('');
+        return `<details class="docfolder" data-cat="${k}"${open || docOpen.has(k) ? ' open' : ''}><summary>📁 ${esc(DOC_CAT[k])} <small>(${l.length})</small></summary>${body}</details>`;
+      }).join('');
   }
+  // --- Nieuwe documenten (automatisch opgehaald uit Portabase): melding bovenaan, klik toont het document in zijn map ---
+  function renderNewDocs() {
+    const fresh = docs.filter((d) => d.unseen).sort((a, b) => b.at.localeCompare(a.at));
+    const el = $('newDocsBanner');
+    el.hidden = !fresh.length;
+    if (!fresh.length) return;
+    const show = fresh.slice(0, 5);
+    el.innerHTML = `<span aria-hidden="true">📄</span><div class="grow"><strong>${fresh.length === 1 ? 'Nieuw document' : `${fresh.length} nieuwe documenten`} uit Portabase:</strong>
+      ${show.map((d) => `<button class="link" type="button" data-newdoc="${esc(d.id)}">${esc(d.title)}</button>`).join(', ')}${fresh.length > show.length ? ` en nog ${fresh.length - show.length}. <button class="link" type="button" data-newall="1">Alle nieuwe bekijken</button>` : ''}</div>
+      <button class="link" type="button" data-newseen="1" title="Alles als gezien markeren" aria-label="Alles als gezien markeren">✕</button>`;
+  }
+  async function markSeen(body) {
+    await guard(() => api('POST', 'documents/seen', body));
+    docs = docs.map((d) => (body.all || (body.ids || []).includes(d.id) ? { ...d, unseen: false } : d));
+    if (!$('tab-documenten').hidden) renderDocs(); else renderNewDocs();
+  }
+  // Het document laten zien in zijn map (map en jaar open, eroverheen scrollen, even oplichten); niet openen.
+  async function revealDoc(id) {
+    document.querySelector('nav button[data-tab=documenten]').click();
+    $('docSearch').value = ''; $('docTypeFilter').value = '';
+    await loadDocs();
+    const d = docs.find((x) => x.id === id);
+    if (!d) return;
+    docOpen.add(d.category);
+    await markSeen({ ids: [id] });   // tekent de lijst opnieuw, met de map open
+    const row = document.querySelector(`#docList .entry[data-docid="${CSS.escape(id)}"]`);
+    if (!row) return;
+    for (let p = row.parentElement; p && p !== $('docList'); p = p.parentElement) if (p.tagName === 'DETAILS') p.open = true;
+    row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    row.classList.add('flash'); setTimeout(() => row.classList.remove('flash'), 4000);
+  }
+  $('newDocsBanner').addEventListener('click', async (ev) => {
+    const t = ev.target.dataset;
+    if (t.newdoc) revealDoc(t.newdoc);
+    else if (t.newall) { document.querySelector('nav button[data-tab=documenten]').click(); await loadDocs(); $('docSearch').value = ''; $('docTypeFilter').value = '__new'; renderDocs(); }
+    else if (t.newseen) markSeen({ all: true });
+  });
+  // Na het openen van de app: bij elk bureau met Portabase kijken of er nieuwe documenten (en uitbetalingen) zijn. De server doet dat
+  // hoogstens eens per 6 uur per bureau; fouten (zoals een verlopen wachtwoord) blijven hier stil en staan bij Instellingen.
+  let autoChecked = false;
+  async function autoCheckPortabase() {
+    if (autoChecked || !me || !me.organisation) return;
+    autoChecked = true;
+    const ags = pbAgencies();
+    const doDocs = hasModule('documenten') && can('documents:write'), doPay = hasModule('financieel') && can('costs:write');
+    for (const a of ags) {
+      if (doDocs) await api('POST', 'portabase/downloads', { agencyId: a.id, auto: true }).catch(() => null);
+      if (doPay) await api('POST', 'portabase/payouts', { agencyId: a.id, auto: true }).catch(() => null);
+    }
+    if (hasModule('documenten') && can('documents:read')) { const r = await api('GET', 'documents').catch(() => null); if (r) { docs = r.documents; renderNewDocs(); if (!$('tab-documenten').hidden) renderDocs(); } }
+  }
+  function renderDlBox() {
+    const ags = pbAgencies();
+    $('dlBox').hidden = !ags.length || !can('documents:write');
+    $('dlButtons').innerHTML = ags.map((a) => `<button class="btn secondary small" type="button" data-dlget="${esc(a.id)}">Ophalen uit Portabase${ags.length > 1 ? ` (${esc(a.name)})` : ''}</button>`).join('');
+  }
+  $('dlButtons').addEventListener('click', async (ev) => {
+    const id = ev.target.dataset.dlget;
+    if (!id) return;
+    $('dlOk').textContent = ''; $('dlErr').textContent = '';
+    ev.target.disabled = true; busy(1);
+    try {
+      const r = await api('POST', 'portabase/downloads', { agencyId: id });
+      $('dlOk').textContent = `${r.found} documenten gevonden in Portabase: ${r.added} nieuw opgehaald${r.updated ? `, ${r.updated} vervaldatum bijgewerkt` : ''}${r.notFile ? `, ${r.notFile} niet als bestand te downloaden` : ''}.${r.left ? ` Nog ${r.left} te gaan: klik nog een keer.` : ''}`;
+      await loadDocs();
+    } catch (e) { if (!e.noAccess) $('dlErr').textContent = e.message; }
+    finally { ev.target.disabled = false; busy(-1); }
+  });
+  $('docSearch').addEventListener('input', () => renderDocs());
+  $('docTypeFilter').addEventListener('change', () => renderDocs());
+  $('docList').addEventListener('toggle', (ev) => { const c = ev.target.dataset && ev.target.dataset.cat; if (c && !$('docSearch').value && !$('docTypeFilter').value) { if (ev.target.open) docOpen.add(c); else docOpen.delete(c); } }, true);
   $('docTitle').addEventListener('focus', () => { const f = $('docFile').files[0]; if (!$('docTitle').value && f) $('docTitle').value = f.name.replace(/\.[^.]+$/, ''); });
   $('docFile').addEventListener('change', () => { const f = $('docFile').files[0]; if (f && !$('docTitle').value) $('docTitle').value = f.name.replace(/\.[^.]+$/, ''); });
   $('docCancel').onclick = () => { resetDocForm(); $('docErr').textContent = ''; };
@@ -3214,7 +3323,7 @@
   const finPlus = () => hasModule('financieel') && can('costs:read');
   async function loadCosts(year) {
     const [r, rr, ba, bt] = await Promise.all([guard(() => api('GET', `costs?year=${year}`)), guard(() => api('GET', 'costs/recurring')), guard(() => api('GET', 'bank/accounts')), guard(() => api('GET', 'bank/transactions'))]);
-    if (r && rr && ba && bt) { costs.year = year; costs.list = r.costs; costs.recurring = rr.recurring; costs.accounts = ba.accounts; costs.txs = bt.transactions; }
+    if (r && rr && ba && bt) { costs.year = year; costs.list = r.costs; costs.recurring = rr.recurring; costs.accounts = ba.accounts; costs.txs = bt.transactions; pay.payouts = null; }
     if (hasModule('documenten') && can('documents:read') && !docs.length) { const d = await guard(() => api('GET', 'documents')); if (d) docs = d.documents; }
   }
   // Data waarop terugkerende kosten vallen in een jaar: vanaf de begindatum elke 1, 3 of 12 maanden op dezelfde dag (of de laatste dag van een kortere maand), t/m de einddatum.
@@ -3258,12 +3367,47 @@
     await renderPay(year, seq);
   }
   // --- Uitbetalingen van het bureau koppelen aan kinderen en maanden ---
-  const pay = { expected: new Map(), edit: null, months: [] };
+  const pay = { expected: new Map(), edit: null, months: [], payouts: null };
+  // Uitbetalingen uit Portabase: de uitbetaling bij een bankregel, op het betalingsnummer in de omschrijving.
+  const payoutOf = (t) => {
+    if (!pay.payouts || !pay.payouts.length) return null;
+    const txt = `${t.description || ''} ${t.counterparty || ''}`.toUpperCase().replace(/\s+/g, '');
+    return pay.payouts.find((p) => txt.includes(p.number) || txt.includes(p.number.replace('.', ''))) || null;
+  };
+  async function loadPayouts(force) {
+    if (pay.payouts && !force) return;
+    const r = await guard(() => api('GET', 'portabase/payouts'));
+    pay.payouts = r ? r.payouts : [];
+    pay.sync = r ? r.sync : {};
+  }
+  function renderPayoutBox() {
+    const ags = typeof pbAgencies === 'function' ? pbAgencies() : [];
+    $('ppBox').hidden = !ags.length || !can('costs:write');
+    if ($('ppBox').hidden) return;
+    $('ppButtons').innerHTML = ags.map((a) => `<button class="btn secondary small" type="button" data-ppget="${esc(a.id)}">Uitbetalingen ophalen uit Portabase${ags.length > 1 ? ` (${esc(a.name)})` : ''}</button>`).join('');
+    const n = (pay.payouts || []).length, last = Object.values(pay.sync || {}).filter(Boolean).map((x) => x.at).sort().pop();
+    $('ppInfo').textContent = n ? ` ${n} uitbetaling${n === 1 ? '' : 'en'} bekend${last ? `, laatst opgehaald ${nlDate(last.slice(0, 10))}` : ''}.` : ' Nog niet opgehaald.';
+  }
+  $('ppButtons').addEventListener('click', async (ev) => {
+    const id = ev.target.dataset.ppget;
+    if (!id) return;
+    $('ppOk').textContent = ''; $('ppErr').textContent = '';
+    ev.target.disabled = true; busy(1);
+    try {
+      const r = await api('POST', 'portabase/payouts', { agencyId: id });
+      const parts = [`${r.added} nieuw`, r.updated ? `${r.updated} bijgewerkt` : '', r.files ? `${r.files} specificatie${r.files === 1 ? '' : 's'} bij Documenten gezet` : ''].filter(Boolean);
+      $('ppOk').textContent = `Opgehaald: ${parts.join(', ')}.${r.partial || r.filesLeft ? ` Nog niet alles (${r.filesLeft ? `${r.filesLeft} specificaties te gaan` : 'nog oudere pagina\'s'}): klik nog een keer.` : ''}`;
+      await loadPayouts(true);
+      if (r.files) loadDocs();
+      renderPay(fin.year);
+    } catch (e) { if (!e.noAccess) $('ppErr').textContent = e.message; }
+    finally { ev.target.disabled = false; busy(-1); }
+  });
   const monthAdd = (m, n) => { const d = new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1 + n, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
   const words = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').split(/[^a-z]+/).filter((w) => w.length >= 3 && !['van', 'der', 'den', 'het', 'een', 'via', 'gastouder', 'gastouderbureau', 'bureau', 'betaling', 'uitbetaling', 'opvang', 'kinderopvang'].includes(w));
   const kidWords = (c) => new Set([...words(c.lastName), ...(c.parents || []).flatMap(words)]);
   const sameFamily = (a, b) => { const x = kidWords(a); return [...kidWords(b)].some((w) => x.has(w)); };
-  const payKeys = (t) => [t.counterIban && `iban:${t.counterIban.toUpperCase()}`, t.counterparty && `naam:${words(t.counterparty).join(' ')}`, ...(String(t.description || '').match(/\d{5,}/g) || []).map((n) => `nr:${n}`)].filter(Boolean);
+  const payKeys = (t) => [t.counterIban && `iban:${t.counterIban.toUpperCase()}`, t.counterparty && `naam:${words(t.counterparty).join(' ')}`, ...(String(t.description || '').match(/\d{5,}/g) || []).map((n) => `nr:${n}`), (() => { const p = payoutOf(t); return p && p.name ? `gezin:${words(p.name).join(' ')}` : null; })()].filter(Boolean);
   const allocatedOf = (except) => { const m = new Map(); costs.txs.forEach((t) => { if (t.id !== except) (t.allocations || []).forEach((x) => m.set(`${x.childId}|${x.month}`, (m.get(`${x.childId}|${x.month}`) || 0) + x.amount)); }); return m; };
   // Wat er per kind per maand verwacht wordt: het bedrag uit de opbrengsttabel (geschreven, gepland en vast), voor maanden tot en met deze maand.
   async function loadExpected(year) {
@@ -3284,6 +3428,24 @@
     const nameHit = (c) => [...kidWords(c)].some((w) => cw.has(w));
     const out = [];
     const add = (parts, score, why) => out.push({ parts, score, why });
+    // Betalingsnummer uit Portabase: de maand en het gezin zijn bekend.
+    const po = payoutOf(t);
+    if (po && po.month) {
+      const fam = new Set(words(po.name));
+      const list = state.children.filter((c) => open(c, po.month) > 0.005 && ([...kidWords(c)].some((w) => fam.has(w)) || known.has(c.id)));
+      const why = `betalingsnummer ${po.number}, ${po.description}`;
+      const n = Math.min(list.length, 8);
+      let exact = false;
+      for (let mask = 1; mask < 1 << n; mask++) {
+        const cs = list.filter((_, i) => mask & (1 << i));
+        if (Math.abs(cs.reduce((s2, c) => s2 + open(c, po.month), 0) - t.amount) < 0.011) { add(cs.map((c) => ({ childId: c.id, month: po.month, amount: open(c, po.month) })), 120, why); exact = true; }
+      }
+      if (!exact && list.length) {
+        let rest = t.amount; const parts = [];
+        list.forEach((c) => { const o = open(c, po.month); if (rest > 0.005) { const a = Math.round(Math.min(o, rest) * 100) / 100; parts.push({ childId: c.id, month: po.month, amount: a }); rest -= a; } });
+        add(parts, 90, `${why}${rest > 0.005 ? ', deel blijft over' : ', deelbetaling'}`);
+      }
+    }
     months.forEach((m, mi) => {
       const list = kids.filter((c) => open(c, m) > 0.005);
       const bonus = (cs) => (cs.every((c) => known.has(c.id)) && known.size ? 30 : 0) + (cs.some(nameHit) ? 15 : 0) + (3 - mi) * 4;
@@ -3311,6 +3473,8 @@
   const partsText = (parts) => parts.map((p) => `${esc(kidName(p.childId))} ${esc(monthName(p.month, true))}${p.month.slice(0, 4) !== String(fin.year) ? ` ${p.month.slice(0, 4)}` : ''} ${euro(p.amount)}`).join(' · ');
   async function renderPay(year, seq) {
     await loadExpected(year);
+    await loadPayouts();
+    renderPayoutBox();
     if (seq !== undefined && seq !== finSeq) return;
     const edit = can('costs:write'), all = $('payShowAll').checked;
     $('payTitle').textContent = `Betalingen van het bureau ${year}`;
@@ -3331,7 +3495,7 @@
             ${!al.length && !sg.length ? '<small style="color:var(--muted)">geen voorstel</small> ' : ''}
             ${edit ? `<button class="link" type="button" data-payedit="${esc(t.id)}">${al.length ? 'wijzigen' : 'zelf verdelen'}</button>${al.length ? '' : ` <button class="link" type="button" data-payignore="${esc(t.id)}">geen opvang</button>`}` : ''}`;
         }
-        return `<tr${t.ignore ? ' class="off"' : ''}><td style="white-space:nowrap">${nlDate(t.date)}</td><td style="min-width:160px;overflow-wrap:anywhere"><strong>${esc(t.counterparty || '–')}</strong>${t.description ? `<small style="display:block;color:var(--muted)">${esc(t.description)}</small>` : ''}</td><td class="num" style="white-space:nowrap">${euro(t.amount)}</td><td style="min-width:260px">${cell}</td></tr>`;
+        return `<tr${t.ignore ? ' class="off"' : ''}><td style="white-space:nowrap">${nlDate(t.date)}</td><td style="min-width:160px;overflow-wrap:anywhere"><strong>${esc(t.counterparty || '–')}</strong>${t.description ? `<small style="display:block;color:var(--muted)">${esc(t.description)}</small>` : ''}${(() => { const p = payoutOf(t); return p ? `<small style="display:block" class="tag" title="Uit Portabase">Portabase: ${esc(p.number)} · ${esc(p.description)} · ${euro(p.amount)}</small>` : ''; })()}</td><td class="num" style="white-space:nowrap">${euro(t.amount)}</td><td style="min-width:260px">${cell}</td></tr>`;
       }).join('')}</table>`;
     // Ontvangen per kind per maand (verwacht tegenover ontvangen)
     const alloc = allocatedOf(null), ms = yearMonths(year).filter((m) => pay.months.includes(m));
@@ -3948,6 +4112,7 @@
     render();
     renderOpening();
     loadAccounts();
+    autoCheckPortabase();
   }
 
   async function init() {
