@@ -133,8 +133,13 @@
   .seg button:first-child { border-radius: 8px 0 0 8px; } .seg button:last-child { border-radius: 0 8px 8px 0; }
   .seg button + button { border-left: 0; }
   /* Financieel: submenu (alleen met de module Financieel); de kaarten van het gekozen deel staan er, de rest niet. */
-  #finParts { overflow-x: auto; } #finParts button { flex: 1 0 auto; font-size: .88rem; padding: 7px 8px; white-space: nowrap; }
-  @media (max-width: 480px) { #finParts button { font-size: .74rem; padding: 7px 5px; } }
+  /* Submenu onder het hoofdmenu: dezelfde stijl als het menu, kleiner, met een lijn eronder (navigatie, geen schakelaar). */
+  .subnav { display: flex; gap: 2px; overflow-x: auto; border-bottom: 1px solid var(--line); margin: -6px 0 12px; }
+  .subnav[hidden] { display: none; }
+  .subnav button { flex: 1 0 auto; padding: 6px 8px; font: inherit; font-size: .86rem; font-weight: 600; white-space: nowrap; border: 0; background: transparent;
+    color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer; }
+  .subnav button.active { color: var(--accent); border-color: var(--accent); }
+  @media (max-width: 480px) { .subnav button { font-size: .76rem; padding: 6px 4px; } }
   #tab-financieel[data-show="opbrengst"] > [data-part]:not([data-part="opbrengst"]) { display: none !important; }
   #tab-financieel[data-show="jaar"] > [data-part]:not([data-part="jaar"]) { display: none !important; }
   #tab-financieel[data-show="kosten"] > [data-part]:not([data-part="kosten"]) { display: none !important; }
@@ -461,15 +466,15 @@
 
   <!-- FINANCIEEL -->
   <section id="tab-financieel" hidden>
+    <div class="subnav noprint" id="finParts" hidden role="tablist" aria-label="Onderdeel van Financieel">
+      <button type="button" data-finpart="opbrengst">Opbrengst</button><button type="button" data-finpart="jaar">Jaaroverzicht</button><button type="button" data-finpart="kosten">Kosten</button><button type="button" data-finpart="bank">Bank</button><button type="button" data-finpart="ontvangen">Ontvangen</button>
+    </div>
     <div class="seg typefilter noprint" hidden style="max-width:380px;margin-bottom:8px"></div>
     <div class="datebar noprint">
       <button class="btn secondary" id="finPrev" aria-label="Vorig jaar">‹</button>
       <div class="caltitle" id="finTitle"></div>
       <button class="btn secondary" id="finNext" aria-label="Volgend jaar">›</button>
       <button class="btn secondary" id="finToday">Dit jaar</button>
-    </div>
-    <div class="seg noprint" id="finParts" hidden role="tablist" aria-label="Onderdeel van Financieel">
-      <button type="button" data-finpart="opbrengst">Opbrengst</button><button type="button" data-finpart="jaar">Jaaroverzicht</button><button type="button" data-finpart="kosten">Kosten</button><button type="button" data-finpart="bank">Bank</button><button type="button" data-finpart="ontvangen">Ontvangen</button>
     </div>
     <div class="card" data-part="opbrengst">
       <h2 id="finTableTitle"></h2>
