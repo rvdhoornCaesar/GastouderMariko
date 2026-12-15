@@ -13,6 +13,18 @@
       "allowedRoles": [
         "authenticated"
       ]
+    },
+    {
+      "route": "/",
+      "headers": {
+        "cache-control": "no-cache"
+      }
+    },
+    {
+      "route": "/index.html",
+      "headers": {
+        "cache-control": "no-cache"
+      }
     }
   ],
   "platform": {

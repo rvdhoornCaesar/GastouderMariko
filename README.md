@@ -3,7 +3,7 @@
 Online urenregistratie voor gastouder Mariko: meerdere kinderen, per kind meerdere contracten (eigen uurtarief of algemeen tarief, optioneel vaste uren per maand), meerdere registraties per dag, openingstijden met toeslag daarbuiten, maandoverzicht met bedragen, CSV-export en afdrukken.
 
 ```
-frontend/   Statische site (vanilla HTML/JS) + staticwebapp.config.json (routes: Microsoft-login voor `/api/ms/*`)
+frontend/   Statische site (vanilla HTML/JS) + staticwebapp.config.json (routes: Microsoft-login voor `/api/ms/*`; de pagina met `cache-control: no-cache`, zodat na een deploy meteen de nieuwe versie geladen wordt)
 backend/    Azure Functions-code (Node.js 22, v4-model) met Azure Table Storage; draait als managed functions in de Static Web App
 infra/      Bicep: Static Web App (Free) + Storage
 ```
