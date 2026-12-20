@@ -43,21 +43,51 @@ async function parseMeta(body, repo) {
     if (typeof childId !== 'string' || !ID.test(childId) || !(await repo.getChild(childId))) throw bad('Kies een kind uit de lijst.');
   }
   // period: de datum of maand waar het document over gaat (bij een bon de datum van de aankoop); bepaalt de jaarmap en de volgorde.
+  // agencyId: het gastouderbureau waar het document bij hoort (null = eigen document). Niet meegestuurd: blijft zoals het was.
+  let agency = {};
+  if (b.agencyId !== undefined) {
+    const agencyId = b.agencyId === null || b.agencyId === '' ? null : b.agencyId;
+    if (agencyId !== null && (typeof agencyId !== 'string' || !(await repo.listAgencies()).some((a) => a.id === agencyId))) throw bad('Kies een gastouderbureau uit de lijst.');
+    agency = { agencyId };
+  }
   if (b.period !== undefined && b.period !== null && b.period !== '' && (typeof b.period !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?$/.test(b.period))) throw bad('Geef de periode op als JJJJ-MM of JJJJ-MM-DD.');
-  return { title, category: b.category, childId, expires, note, ...(b.period ? { period: b.period } : {}) };
+  return { title, category: b.category, childId, expires, note, ...agency, ...(b.period ? { period: b.period } : {}) };
 }
 
 const guard = (user, write) => {
   perm.requireModule(user, 'documenten');
   perm.require(user, write ? 'documents:write' : 'documents:read');
 };
-const view = (d) => ({ id: d.id, title: d.title, category: d.category, childId: d.childId || null, expires: d.expires || null, note: d.note || '',
+const view = (d) => ({ id: d.id, title: d.title, category: d.category, childId: d.childId || null, agencyId: d.agencyId || null, expires: d.expires || null, note: d.note || '',
   fileName: d.fileName, contentType: d.contentType, size: d.size, by: d.by, at: d.at, ...(d.period ? { period: d.period } : {}), ...(d.unseen ? { unseen: true } : {}) });   // unseen: automatisch opgehaald en nog niet bekeken   // period: maand waar het over gaat (uitbetalingen)
 const parseDocId = (id) => { if (typeof id !== 'string' || !ID.test(id)) throw new HttpError(404, 'Document niet gevonden.'); return id; };
 
+// Documenten van vóór het veld agencyId: het bureau afleiden uit wat er uit Portabase is opgehaald (uitbetalingen en pdl:<bureau>) en anders
+// uit de notitie "Uit Portabase (<naam>)". Alleen bij het tonen; er wordt niets weggeschreven (dat gebeurt pas als de gebruiker het document wijzigt).
+async function derivedAgencies(repo, list) {
+  const old = list.filter((d) => d.agencyId === undefined);
+  if (!old.length) return new Map();
+  const found = new Map(), payouts = await repo.listPayouts();
+  for (const p of payouts) if (p.docId && p.agencyId) found.set(p.docId, p.agencyId);
+  const ids = new Set([...(await repo.getAgencyLinks()).map((l) => l.agencyId), ...payouts.map((p) => p.agencyId)]);
+  for (const id of ids) {
+    const sync = id && (await repo.getDownloadSync(id));
+    for (const it of Object.values((sync && sync.items) || {})) if (it && it.docId && it.docId !== 'geen') found.set(it.docId, id);
+  }
+  const byName = new Map((await repo.listAgencies()).map((a) => [String(a.name).trim().toLowerCase(), a.id]));
+  const out = new Map();
+  for (const d of old) {
+    const m = /Portabase \(([^)]+)\)/.exec(d.note || '');
+    const id = found.get(d.id) || (m && byName.get(m[1].trim().toLowerCase()));
+    if (id) out.set(d.id, id);
+  }
+  return out;
+}
+
 async function listDocuments({ user, repo }) {
   guard(user, false);
-  const list = (await repo.listDocuments()).map(view).sort((a, b) => a.category.localeCompare(b.category) || a.title.localeCompare(b.title, 'nl'));
+  const raw = await repo.listDocuments(), derived = await derivedAgencies(repo, raw);
+  const list = raw.map((d) => (d.agencyId === undefined && derived.has(d.id) ? { ...d, agencyId: derived.get(d.id) } : d)).map(view).sort((a, b) => a.category.localeCompare(b.category) || a.title.localeCompare(b.title, 'nl'));
   return { status: 200, jsonBody: { documents: list, categories: CATEGORIES, maxBytes: MAX_BYTES, types: Object.keys(TYPES) } };
 }
 

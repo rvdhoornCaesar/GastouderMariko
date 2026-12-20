@@ -581,6 +581,7 @@
         <div><label for="docCat">Soort</label><select id="docCat"></select></div>
         <div><label for="docTitle">Titel</label><input type="text" id="docTitle" maxlength="120" required></div>
         <div><label for="docKid">Kind (optioneel)</label><select id="docKid"></select></div>
+        <div id="docAgencyBox" hidden><label for="docAgency">Gastouderbureau (optioneel)</label><select id="docAgency"></select></div>
         <div><label for="docExpires">Vervaldatum (optioneel)</label><input type="date" id="docExpires"></div>
         <div class="wide"><label for="docNote">Notitie (optioneel)</label><input type="text" id="docNote" maxlength="500"></div>
         <div class="wide" style="display:flex;gap:6px"><button class="btn" id="docSave">Uploaden</button><button class="btn secondary" type="button" id="docCancel" hidden>Annuleren</button></div>
@@ -594,6 +595,7 @@
       <div class="grid2" style="margin-bottom:8px">
         <div><label for="docSearch">Zoeken</label><input type="search" id="docSearch" placeholder="Naam, soort, kind of notitie" autocomplete="off"></div>
         <div><label for="docTypeFilter">Soort</label><select id="docTypeFilter"></select></div>
+        <div id="docAgencyFilterBox" hidden><label for="docAgencyFilter">Gastouderbureau</label><select id="docAgencyFilter"></select></div>
       </div>
       <div id="docList"></div>
     </div>
@@ -3192,6 +3194,16 @@
     renderDlBox(); renderNewDocs();
     $('docForm').hidden = !edit;
     const kidName = (id) => { const c = state.children.find((x) => x.id === id); return c ? c.name : ''; };
+    // Gastouderbureaus: die waarbij de gastouder is (of was) aangesloten, plus die al bij een document staan. Bij één bureau geen keuze en geen filter.
+    const agName = (id) => { const a = (state.settings.agencies || []).find((x) => x.id === id); return a ? a.name : 'onbekend bureau'; };
+    const agIds = [...new Set([...(state.settings.agencyLinks || []).map((l) => l.agencyId), ...docs.map((d) => d.agencyId).filter(Boolean)])].sort((a, b) => agName(a).localeCompare(agName(b), 'nl'));
+    const multiAg = agIds.length > 1;
+    $('docAgencyBox').hidden = !agIds.length;
+    if (edit) {
+      const ag = $('docAgency').value;
+      $('docAgency').innerHTML = `<option value="">(geen: eigen document)</option>${agIds.map((id) => `<option value="${esc(id)}">${esc(agName(id))}</option>`).join('')}`;
+      $('docAgency').value = agIds.includes(ag) ? ag : '';
+    }
     if (edit) {
       const cat = $('docCat').value, kid = $('docKid').value;
       $('docCat').innerHTML = Object.entries(DOC_CAT).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('');
@@ -3207,15 +3219,19 @@
     const nNew = docs.filter((d) => d.unseen).length;
     tf.innerHTML = `<option value="">Alle soorten</option>${nNew ? `<option value="__new">Alleen nieuw (${nNew})</option>` : ''}${Object.entries(DOC_CAT).filter(([k]) => docs.some((d) => d.category === k)).map(([k, l]) => `<option value="${k}">${esc(l)} (${docs.filter((d) => d.category === k).length})</option>`).join('')}`;
     tf.value = [...tf.options].some((o) => o.value === tcur) ? tcur : '';
-    const q = normText($('docSearch').value), only = tf.value;
-    const hay = (d) => normText([d.title, d.fileName, DOC_CAT[d.category], kidName(d.childId), d.note].join(' '));
-    const hits = docs.filter((d) => (!only || d.category === only || (only === '__new' && d.unseen)) && (!q || q.split(' ').every((w) => hay(d).includes(w))));
+    const af = $('docAgencyFilter'), acur = af.value;
+    $('docAgencyFilterBox').hidden = !multiAg;
+    af.innerHTML = `<option value="">Alle bureaus</option>${agIds.map((id) => `<option value="${esc(id)}">${esc(agName(id))} (${docs.filter((d) => d.agencyId === id).length})</option>`).join('')}${docs.some((d) => !d.agencyId) ? `<option value="__none">Zonder bureau (${docs.filter((d) => !d.agencyId).length})</option>` : ''}`;
+    af.value = multiAg && [...af.options].some((o) => o.value === acur) ? acur : '';
+    const q = normText($('docSearch').value), only = tf.value, onlyAg = af.value;
+    const hay = (d) => normText([d.title, d.fileName, DOC_CAT[d.category], kidName(d.childId), d.agencyId ? agName(d.agencyId) : '', d.note].join(' '));
+    const hits = docs.filter((d) => (!only || d.category === only || (only === '__new' && d.unseen)) && (!onlyAg || (onlyAg === '__none' ? !d.agencyId : d.agencyId === onlyAg)) && (!q || q.split(' ').every((w) => hay(d).includes(w))));
     const yearOf = (d) => (d.period || d.at || '').slice(0, 4);
     const item = (d) => `<div class="entry" data-docid="${esc(d.id)}" style="flex-wrap:wrap"><div style="min-width:0;overflow-wrap:anywhere;flex:1"><div class="who">${esc(d.title)}${d.unseen ? '<span class="tag new">nieuw</span>' : ''}${d.expires ? `<span class="tag">tot ${nlDate(d.expires)}</span>` : ''}</div>
-      <div class="meta">${esc(d.fileName)} · ${kb(d.size)}${d.childId ? ` · ${esc(kidName(d.childId) || 'kind verwijderd')}` : ''} · ${nlDate(d.at.slice(0, 10))}</div>${d.note ? `<div class="meta note">${esc(d.note)}</div>` : ''}</div>
+      <div class="meta">${esc(d.fileName)} · ${kb(d.size)}${multiAg && d.agencyId ? ` · ${esc(agName(d.agencyId))}` : ''}${d.childId ? ` · ${esc(kidName(d.childId) || 'kind verwijderd')}` : ''} · ${nlDate(d.at.slice(0, 10))}</div>${d.note ? `<div class="meta note">${esc(d.note)}</div>` : ''}</div>
       <div class="act"><button class="btn secondary small" type="button" data-docdl="${esc(d.id)}">Downloaden</button>${edit ? `<button class="link" type="button" data-docedit="${esc(d.id)}" title="Wijzigen">✎</button><button class="link" type="button" data-docdel="${esc(d.id)}" title="Verwijderen">✕</button>` : ''}</div></div>`;
     const sorted = (l) => [...l].sort((a, b) => String(b.period || '').localeCompare(String(a.period || '')) || a.title.localeCompare(b.title, 'nl', { numeric: true }));
-    const open = !!(q || only);
+    const open = !!(q || only || onlyAg);
     const groups = Object.keys(DOC_CAT).map((k) => [k, hits.filter((d) => d.category === k)]).filter(([, l]) => l.length);
     $('docList').innerHTML = !docs.length ? '<div class="empty">Nog geen documenten.</div>' : !groups.length ? '<div class="empty">Geen documenten gevonden.</div>'
       : groups.map(([k, l]) => {
@@ -3245,7 +3261,7 @@
   // Het document laten zien in zijn map (map en jaar open, eroverheen scrollen, even oplichten); niet openen.
   async function revealDoc(id) {
     document.querySelector('nav button[data-tab=documenten]').click();
-    $('docSearch').value = ''; $('docTypeFilter').value = '';
+    $('docSearch').value = ''; $('docTypeFilter').value = ''; $('docAgencyFilter').value = '';
     await loadDocs();
     const d = docs.find((x) => x.id === id);
     if (!d) return;
@@ -3260,7 +3276,7 @@
   $('newDocsBanner').addEventListener('click', async (ev) => {
     const t = ev.target.dataset;
     if (t.newdoc) revealDoc(t.newdoc);
-    else if (t.newall) { document.querySelector('nav button[data-tab=documenten]').click(); await loadDocs(); $('docSearch').value = ''; $('docTypeFilter').value = '__new'; renderDocs(); }
+    else if (t.newall) { document.querySelector('nav button[data-tab=documenten]').click(); await loadDocs(); $('docSearch').value = ''; $('docTypeFilter').value = '__new'; $('docAgencyFilter').value = ''; renderDocs(); }
     else if (t.newseen) markSeen({ all: true });
   });
   // Na het openen van de app: bij elk bureau met Portabase kijken of er nieuwe documenten (en uitbetalingen) zijn. De server doet dat
@@ -3299,13 +3315,14 @@
   });
   $('docSearch').addEventListener('input', () => renderDocs());
   $('docTypeFilter').addEventListener('change', () => renderDocs());
-  $('docList').addEventListener('toggle', (ev) => { const c = ev.target.dataset && ev.target.dataset.cat; if (c && !$('docSearch').value && !$('docTypeFilter').value) { if (ev.target.open) docOpen.add(c); else docOpen.delete(c); } }, true);
+  $('docAgencyFilter').addEventListener('change', () => renderDocs());
+  $('docList').addEventListener('toggle', (ev) => { const c = ev.target.dataset && ev.target.dataset.cat; if (c && !$('docSearch').value && !$('docTypeFilter').value && !$('docAgencyFilter').value) { if (ev.target.open) docOpen.add(c); else docOpen.delete(c); } }, true);
   $('docTitle').addEventListener('focus', () => { const f = $('docFile').files[0]; if (!$('docTitle').value && f) $('docTitle').value = f.name.replace(/\.[^.]+$/, ''); });
   $('docFile').addEventListener('change', () => { const f = $('docFile').files[0]; if (f && !$('docTitle').value) $('docTitle').value = f.name.replace(/\.[^.]+$/, ''); });
   $('docCancel').onclick = () => { resetDocForm(); $('docErr').textContent = ''; };
   $('docForm').addEventListener('submit', async (ev) => {
     ev.preventDefault(); $('docOk').textContent = ''; $('docErr').textContent = '';
-    const meta = { title: $('docTitle').value, category: $('docCat').value, childId: $('docKid').value || null, expires: $('docExpires').value || null, note: $('docNote').value };
+    const meta = { title: $('docTitle').value, category: $('docCat').value, childId: $('docKid').value || null, ...($('docAgencyBox').hidden ? {} : { agencyId: $('docAgency').value || null }), expires: $('docExpires').value || null, note: $('docNote').value };
     try {
       if (docEdit) {
         await api('PUT', `documents/${docEdit}`, meta);
@@ -3343,7 +3360,7 @@
       docEdit = doc.id;
       $('docFormTitle').textContent = `Wijzigen: ${doc.fileName}`; $('docSave').textContent = 'Opslaan';
       $('docFileBox').hidden = true; $('docCancel').hidden = false;
-      $('docCat').value = doc.category; $('docTitle').value = doc.title; $('docKid').value = doc.childId || '';
+      $('docCat').value = doc.category; $('docTitle').value = doc.title; $('docKid').value = doc.childId || ''; $('docAgency').value = doc.agencyId || '';
       $('docExpires').value = doc.expires || ''; $('docNote').value = doc.note || '';
       $('docOk').textContent = ''; $('docErr').textContent = '';
       $('docForm').scrollIntoView({ block: 'nearest' });

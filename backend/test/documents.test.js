@@ -99,3 +99,28 @@ test('administraties zijn gescheiden: een andere organisatie ziet of opent de do
   await run(d.deleteDocument, b, { params: { id: doc.id } });   // geen effect op a
   assert.deepEqual((await run(d.downloadDocument, a, { params: { id: doc.id } })).body, PDF);
 });
+
+test('bureau bij een document: kiezen, wijzigen, en afleiden bij oude documenten uit Portabase', async () => {
+  const u = beheerder('docbur'), repo = base.forInstance('docbur');
+  await base.saveAgency({ id: 'burdoca1', name: 'Bureau Een' });
+  await base.saveAgency({ id: 'burdocb2', name: 'Bureau Twee' });
+  // kiezen bij uploaden; een onbekend bureau mag niet
+  await assert.rejects(up(u, { agencyId: 'bestaatniet' }), { status: 400 });
+  const a = (await up(u, { agencyId: 'burdoca1' })).jsonBody;
+  assert.equal(a.agencyId, 'burdoca1');
+  // wijzigen zonder agencyId laat het bureau staan; null maakt het een eigen document
+  assert.equal((await run(d.updateDocument, u, { params: { id: a.id }, body: { title: 'x', category: 'ri' } })).jsonBody.agencyId, 'burdoca1');
+  assert.equal((await run(d.updateDocument, u, { params: { id: a.id }, body: { title: 'x', category: 'ri', agencyId: null } })).jsonBody.agencyId, null);
+  // oude documenten (zonder het veld): uit pdl:<bureau>, uit de uitbetalingen en uit de notitie
+  await repo.saveDocument({ id: '1111111111111111', title: 'Jaaroverzicht', category: 'jaaroverzicht', note: 'Uit Portabase.', fileName: 'j.pdf', contentType: 'application/pdf', size: 1, by: 'x', at: '2026-01-01T00:00:00Z' });
+  await repo.saveDocument({ id: '2222222222222222', title: 'Uitbetaling', category: 'uitbetaling', note: '', fileName: 'u.pdf', contentType: 'application/pdf', size: 1, by: 'x', at: '2026-01-01T00:00:00Z' });
+  await repo.saveDocument({ id: '3333333333333333', title: 'Formulier', category: 'formulier', note: 'Uit Portabase (Bureau Twee).', fileName: 'f.pdf', contentType: 'application/pdf', size: 1, by: 'x', at: '2026-01-01T00:00:00Z' });
+  await repo.saveDocument({ id: '4444444444444444', title: 'Eigen', category: 'overig', note: '', fileName: 'e.pdf', contentType: 'application/pdf', size: 1, by: 'x', at: '2026-01-01T00:00:00Z' });
+  await repo.setAgencyLinks([{ agencyId: 'burdoca1', from: null, to: null }]);
+  await repo.setDownloadSync('burdoca1', { items: { k1: { docId: '1111111111111111', version: 'v' } } });
+  await repo.savePayouts([{ agencyId: 'burdocb2', number: 'B26.01354', docId: '2222222222222222' }]);
+  const by = Object.fromEntries((await run(d.listDocuments, u)).jsonBody.documents.map((x) => [x.id, x.agencyId]));
+  assert.deepEqual([by['1111111111111111'], by['2222222222222222'], by['3333333333333333'], by['4444444444444444'], by[a.id]], ['burdoca1', 'burdocb2', 'burdocb2', null, null]);
+  // er is niets weggeschreven
+  assert.equal((await repo.getDocument('1111111111111111')).agencyId, undefined);
+});
