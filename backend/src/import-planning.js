@@ -13,7 +13,10 @@ const SERIAL_MIN = 20000, SERIAL_MAX = 80000;   // Excel-datums (1954 t/m 2118);
 const isoOfSerial = (n) => new Date(Math.round((Math.floor(n) - 25569) * 86400000)).toISOString().slice(0, 10);
 const hhmm = (f) => { const m = Math.round(f * 1440); return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
 const mins = (e) => (+e.end.slice(0, 2) * 60 + +e.end.slice(3)) - (+e.start.slice(0, 2) * 60 + +e.start.slice(3));
-const nlDate = (d) => d.split('-').reverse().join('-');
+// Datum voluit in meldingen ("vrijdag 1 mei 2026"), zodat er geen twijfel is tussen dag en maand.
+const DAGEN = ['zondag', 'maandag', 'dinsdag', 'woensdag', 'donderdag', 'vrijdag', 'zaterdag'];
+const MAANDEN = ['januari', 'februari', 'maart', 'april', 'mei', 'juni', 'juli', 'augustus', 'september', 'oktober', 'november', 'december'];
+const nlDate = (d) => { const [y, m, dd] = d.split('-').map(Number); return `${DAGEN[new Date(Date.UTC(y, m - 1, dd)).getUTCDay()]} ${dd} ${MAANDEN[m - 1]} ${y}`; };
 const key = (first, last) => `${String(first).trim().toLowerCase()}|${String(last || '').trim().toLowerCase()}`;
 const str = (x) => (typeof x === 'string' ? x.replace(/\s+/g, ' ').trim() : '');
 
@@ -73,11 +76,11 @@ function parsePlanning(buf) {
         const n = str(name);
         if (!n || n.toLowerCase() === 'week' || n.toLowerCase() === 'vrij') continue;
         const from = get(cells, r, d.c + 1), to = get(cells, r, d.c + 2);
-        if (typeof from !== 'number' || typeof to !== 'number' || from < 0 || from >= 1 || to <= 0 || to > 1) { warnings.push(`${sheet.name}, ${d.date}: "${n}" heeft geen geldige begin- en eindtijd; overgeslagen.`); continue; }
+        if (typeof from !== 'number' || typeof to !== 'number' || from < 0 || from >= 1 || to <= 0 || to > 1) { warnings.push(`Blad "${sheet.name}", ${nlDate(d.date)}: "${n}" heeft geen geldige begin- en eindtijd; overgeslagen.`); continue; }
         const child = byName.get(n.toLowerCase());
         if (!child) { unknown.set(n, (unknown.get(n) || 0) + 1); continue; }
         const start = hhmm(from), end = hhmm(to);
-        if (end <= start) { warnings.push(`${sheet.name}, ${d.date}: ${n} ${start}–${end}: de eindtijd ligt niet na de begintijd; overgeslagen.`); continue; }
+        if (end <= start) { warnings.push(`Blad "${sheet.name}", ${nlDate(d.date)}: ${n} ${start}–${end}: de eindtijd ligt niet na de begintijd; overgeslagen.`); continue; }
         entries.push({ child: key(child.firstName, child.lastName), date: d.date, start, end });
       }
     }

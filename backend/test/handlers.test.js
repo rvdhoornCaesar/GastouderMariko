@@ -698,7 +698,7 @@ test('import van de Excel-planning: alleen platformbeheer, voorbeeld zonder opsl
   const planning = {
     2025: { A1: serial('2025-01-01'),
       B4: serial('2025-01-06'), E4: serial('2025-01-07'), B5: 'Imp', C5: time('08:30'), D5: time('17:00'), B6: 'Tweede', C6: time('09:00'), D6: time('12:15'),
-      B7: 'Onbekend', C7: time('09:00'), D7: time('10:00'), B8: 'Week', C8: 3, E5: 'Vrij', E6: 'Imp', F6: time('10:00'), G6: time('09:00'),
+      B7: 'Onbekend', C7: time('09:00'), D7: time('10:00'), B8: 'Week', C8: 3, B9: 'Tweede', E5: 'Vrij', E6: 'Imp', F6: time('10:00'), G6: time('09:00'),
       B12: serial('2025-01-13'), B13: 'Imp', C13: time('10:00'), D13: time('11:00'), E12: serial('2024-12-31'), E13: 'Imp', F13: time('08:00'), G13: time('09:00') },
     2026: { A1: serial('2026-01-01'), B4: serial('2026-02-02'), B5: 'Imp', C5: time('08:00'), D5: time('12:00'), B6: 'Tweede', C6: time('08:00'), D6: time('09:30') },
   };
@@ -722,6 +722,9 @@ test('import van de Excel-planning: alleen platformbeheer, voorbeeld zonder opsl
   assert.equal(preview.entries.minutes, 8.5 * 60 + 3.25 * 60 + 60);   // 08:30–17:00, 09:00–12:15 en 10:00–11:00
   assert.equal(preview.entries.outside, 1);                       // 31-12-2024 valt buiten het jaar
   assert.ok(preview.warnings.some((w) => /Onbekend/.test(w)) && preview.warnings.some((w) => /eindtijd/.test(w)));
+  // datum voluit in de meldingen, zodat dag en maand niet te verwarren zijn
+  assert.ok(preview.warnings.includes('Blad "2025", maandag 6 januari 2025: "Tweede" heeft geen geldige begin- en eindtijd; overgeslagen.'), preview.warnings.join('\n'));
+  assert.ok(preview.warnings.includes('Blad "2025", dinsdag 7 januari 2025: Imp 10:00–09:00: de eindtijd ligt niet na de begintijd; overgeslagen.'));
   assert.equal((await repo.listChildren()).length, before);       // voorbeeld slaat niets op
 
   const done = (await call(admin.importPlanning, { body: { file: b64, years: [2025], apply: true } })).jsonBody;
@@ -821,7 +824,7 @@ test('import t/m een datum: latere uren (planning) blijven buiten het voorbeeld 
   await assert.rejects(call(admin.importPlanning, { body: { file: b64, until: 'vandaag' } }), (e) => e.status === 400);
   const preview = (await call(admin.importPlanning, { body: { file: b64, until: '2029-03-06' } })).jsonBody;
   assert.deepEqual([preview.entries.add, preview.entries.later], [2, 1]);
-  assert.ok(preview.warnings.some((w) => /1 uren na 06-03-2029/.test(w)));
+  assert.ok(preview.warnings.some((w) => /1 uren na dinsdag 6 maart 2029 /.test(w)));
   await call(admin.importPlanning, { body: { file: b64, until: '2029-03-06', apply: true } });
   const kid = (await repo.listChildren()).find((c) => c.name === 'Tot Vandaag');
   assert.deepEqual((await repo.listAllEntries()).filter((e) => e.contractId === kid.contracts[0].id).map((e) => e.date).sort(), ['2029-03-05', '2029-03-06']);
