@@ -484,7 +484,7 @@ async function importPayouts({ user, repo, body, env, now = new Date(), fetchImp
         continue;
       }
       if (!file.buf.length || file.buf.length > 10 * 1024 * 1024 || file.buf.subarray(0, 4).toString('latin1') !== '%PDF') { p.docId = 'geen'; changed.set(p.number, p); failed.push({ title: `Uitbetaling ${p.number}`, message: `geen pdf maar ${/html/i.test(file.contentType) ? 'een webpagina' : (file.contentType || 'iets onbekends')}` }); continue; }
-      const doc = { id: require('node:crypto').randomBytes(8).toString('hex'), title: `Uitbetaling ${p.number} ${p.description}`.slice(0, 120), category: 'uitbetaling', childId: null, expires: null, period: p.month || null,
+      const doc = { id: require('node:crypto').randomBytes(8).toString('hex'), title: `Uitbetaling ${p.number} ${p.description}`.slice(0, 120), category: 'uitbetaling', childId: null, agencyId, expires: null, period: p.month || null,
         note: `Uitbetalingsspecificatie uit Portabase (${agency.name}).`.slice(0, 500), fileName: `uitbetaling-${p.number}.pdf`, contentType: 'application/pdf', size: file.buf.length, by: user.email, at: now.toISOString(), ...(auto ? { unseen: true } : {}) };
       await repo.putDocumentFile(doc.id, file.buf, doc.contentType);
       await repo.saveDocument(doc);
@@ -570,7 +570,7 @@ async function importDownloads({ user, repo, body, env, now = new Date(), fetchI
     if (!ext) { state.items[it.key] = { docId: 'geen', version: it.version, at: now.toISOString() }; notFile++; failed.push({ title: it.title, message: `geen bestand maar ${/html/i.test(file.contentType) ? 'een webpagina' : (file.contentType || 'iets onbekends')}` }); continue; }
     const base = (file.fileName || it.fileName || it.title).replace(/\.[a-z0-9]{1,5}$/i, '').replace(/[\\/"\u0000-\u001f]/g, '_').trim().slice(0, 140) || 'document';
     const period = it.kind === 'jaaroverzicht' ? `${it.year}-12` : ((it.issued || it.changed || '').slice(0, 7) || null);
-    const doc = { id: require('node:crypto').randomBytes(8).toString('hex'), title: it.title.slice(0, 120), category: categoryOfDownload(it), childId: null,
+    const doc = { id: require('node:crypto').randomBytes(8).toString('hex'), title: it.title.slice(0, 120), category: categoryOfDownload(it), childId: null, agencyId,
       expires: it.kind === 'kwalificatie' ? it.expires : null, period,
       note: [it.note, st && st.docId && st.docId !== 'geen' ? `Nieuwe versie (${it.changed || 'gewijzigd'}).` : '', `Uit Portabase (${agency.name}).`].filter(Boolean).join(' ').slice(0, 500),
       fileName: `${base}.${ext}`, contentType: docs.TYPES[ext], size: file.buf.length, by: user.email, at: now.toISOString(), ...(auto ? { unseen: true } : {}) };
