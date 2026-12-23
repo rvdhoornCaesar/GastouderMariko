@@ -4367,7 +4367,7 @@
       if (kids.size) lines.push({ m, names: [...kids.values()].map(firstName).sort((a, b) => a.localeCompare(b, 'nl')) });
     }
     box.hidden = !lines.length;
-    box.innerHTML = lines.map((l) => `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:2px 0"><span><strong>${monthName0(l.m)}</strong> staat nog op <em>geen status</em> voor ${l.names.length === 1 ? l.names[0] : `${l.names.length} kinderen (${esc(l.names.slice(0, 4).join(', '))}${l.names.length > 4 ? ', …' : ''})`}.</span>
+    box.innerHTML = lines.map((l) => `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:2px 0"><span><strong>${monthName0(l.m)}</strong> staat nog op <em>geen status</em> voor ${l.names.length === 1 ? esc(l.names[0]) : `${l.names.length} kinderen (${esc(l.names.slice(0, 4).join(', '))}${l.names.length > 4 ? ', …' : ''})`}.</span>
       <button class="btn small" data-remonth="${l.m}" type="button">Naar Overzicht</button> <button class="link" data-rehide="${l.m}" type="button" title="Niet meer tonen voor deze maand">✕</button></div>`).join('');
   }
   $('reminderBanner').addEventListener('click', (ev) => {
