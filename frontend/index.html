@@ -2481,35 +2481,35 @@
     </details>`;
   }
 
-  // Twee contracten samenvoegen: de server controleert of het mag en zet de uren over. Bij meer dan twee contracten kies je welke twee.
-  function mergeControls(d) {
-    if (draftIsNew || d.contracts.length < 2) return '';
-    const pick = (id, sel) => `<div><label for="${id}">Samenvoegen</label><select id="${id}">${d.contracts.map((k, i) => `<option value="${i}" ${i === sel ? 'selected' : ''}>Contract ${i + 1}: ${esc(contractPeriod(k))}</option>`).join('')}</select></div>`;
-    return `<button class="btn secondary" id="contractMerge">Contracten samenvoegen</button>
-      ${d.contracts.length > 2 ? `<div class="grid2" style="margin-top:8px">${pick('mergeA', 0)}${pick('mergeB', 1).replace('>Samenvoegen<', '>met<')}</div>` : ''}
-      <p class="hint" style="margin:8px 0 0">Samenvoegen maakt van twee contracten één; alle uren blijven bewaard. Dat kan alleen als het tarief bij beide contracten gelijk is.</p>
-      <div class="err" id="mergeErr"></div><div class="ok" id="mergeOk" role="status"></div>`;
-  }
+  // Contracten samenvoegen: de server bepaalt welke contracten bij elkaar horen (alleen de datums verschillen en ze sluiten aan) en zet de uren over.
+  const mergeControls = (d) => (draftIsNew || d.contracts.length < 2 ? '' : `<button class="btn secondary" id="contractMerge">Contracten samenvoegen</button>
+      <p class="hint" style="margin:8px 0 0">Voegt contracten samen waarvan alleen de datums verschillen en die op elkaar aansluiten. Andere contracten blijven apart. Alle uren blijven bewaard.</p>
+      <div class="err" id="mergeErr" style="white-space:pre-line"></div>`);
+  const regs = (n) => (n === 1 ? '1 registratie' : `${n} registraties`);
+  const andList = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} en ${l[l.length - 1]}` : l[0]);
+  const apartText = (list) => list.map((x) => `• ${contractPeriod(x.a)} en ${contractPeriod(x.b)}: ${[x.differs.length ? `${andList(x.differs)} ${x.differs.length > 1 ? 'verschillen' : 'verschilt'}` : '', x.gap ? 'de periodes sluiten niet op elkaar aan' : ''].filter(Boolean).join('; ')}`).join('\n');
   async function mergeContracts() {
-    const err = $('mergeErr'), btn = $('contractMerge'), many = draft.contracts.length > 2;
-    err.textContent = ''; $('mergeOk').textContent = '';
+    const err = $('mergeErr'), btn = $('contractMerge');
+    err.textContent = '';
     if (JSON.stringify(draft) !== draftSaved) { err.textContent = 'Er zijn wijzigingen die nog niet zijn opgeslagen. Sla ze eerst op, of kies Annuleren, en voeg daarna samen.'; return; }
-    const pair = many ? [draft.contracts[Number($('mergeA').value)], draft.contracts[Number($('mergeB').value)]] : draft.contracts;
-    if (pair[0] === pair[1]) { err.textContent = 'Kies twee verschillende contracten.'; return; }
-    const childId = draft.id, path = `children/${childId}/merge-contracts`, contractIds = pair.map((k) => k.id);
+    const childId = draft.id, path = `children/${childId}/merge-contracts`;
     btn.disabled = true;
     try {
-      const p = await api('POST', path, { contractIds, preview: true });
-      const note = p.differs.length ? `\n\nDit verschilt nu: ${p.differs.join(', ')}. Voor de hele periode geldt straks wat bij het laatste contract staat${p.contract.number ? ` (contractnummer ${p.contract.number})` : ''}.${p.differs.some((x) => x !== 'contractnummer') ? ' Doorbetaalde vakanties in de eerdere periode kunnen daardoor een ander bedrag krijgen.' : ''}` : '';
-      if (!confirm(`Deze twee contracten samenvoegen tot één contract van ${contractPeriod(p.contract)}?\n\n${p.entries === 1 ? '1 registratie gaat' : `${p.entries} registraties gaan`} mee naar dat contract; er verdwijnen geen uren.${note}\n\nDit kan niet ongedaan worden gemaakt.`)) return;
-      const r = await api('POST', path, { contractIds });
+      const p = await api('POST', path, { preview: true });
+      if (!p.merges.length) { err.textContent = `Er zijn geen contracten die samengevoegd kunnen worden.\n${apartText(p.separate)}`; return; }
+      const news = p.merges.map((m) => `• ${m.removedIds.length + 1} contracten worden één: ${contractPeriod(m.contract)}${m.contract.agencyId ? ` (${agencyName(m.contract.agencyId)})` : ''}`).join('\n');
+      if (!confirm(`Contracten samenvoegen?\n\n${news}\n\n${regs(p.entries)} ${p.entries === 1 ? 'gaat' : 'gaan'} mee; er verdwijnen geen uren.${p.separate.length ? `\n\nDit blijft apart:\n${apartText(p.separate)}` : ''}\n\nDit kan niet ongedaan worden gemaakt.`)) return;
+      const r = await api('POST', path, {});
+      if (!r.merges.length) { err.textContent = 'De contracten zijn intussen gewijzigd. Ververs de pagina en probeer het opnieuw.'; return; }
+      const target = new Map(r.merges.flatMap((m) => m.removedIds.map((id) => [id, m.contract.id])));
       state.children = state.children.map((c) => (c.id === childId ? r.child : c));
-      state.entries.forEach((e) => { if (e.contractId === r.removedId) e.contractId = r.contract.id; });
+      state.entries.forEach((e) => { if (target.has(e.contractId)) e.contractId = target.get(e.contractId); });
       render();
       if (!draft || draft.id !== childId) return;
       openChild(r.child);
-      const box = $('mergeOk') || $('childDetail').querySelector('#contractAdd').insertAdjacentElement('afterend', Object.assign(document.createElement('div'), { className: 'ok' }));
-      box.textContent = `Samengevoegd tot één contract van ${contractPeriod(r.contract)}. ${r.entries === 1 ? '1 registratie is' : `${r.entries} registraties zijn`} meegegaan.`;
+      const box = Object.assign(document.createElement('div'), { className: 'ok', textContent: `Samengevoegd: ${andList(r.merges.map((m) => contractPeriod(m.contract)))}. ${regs(r.entries)} ${r.entries === 1 ? 'is' : 'zijn'} meegegaan.` });
+      box.setAttribute('role', 'status');
+      ($('mergeErr') || $('contractAdd')).insertAdjacentElement('afterend', box);
       box.scrollIntoView({ block: 'center' });
     } catch (e) {
       if (!e.noAccess) err.textContent = e.message;

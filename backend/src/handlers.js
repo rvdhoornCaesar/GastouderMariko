@@ -69,45 +69,52 @@ async function updateChild({ user, repo, params, body }) {
   return { status: 200, jsonBody: child };
 }
 
-// Twee contracten van een kind samenvoegen tot één. Het laatst lopende contract blijft (met zijn nummer, vaste tijden en doorbetaalde vakanties) en krijgt de
-// hele periode; de uren van het andere contract gaan mee. Kan alleen als de bedragen daardoor niet veranderen: zelfde tarief, soort opvang, bureau en vaste uren.
-const contractRate = (k) => (k.rate === null || k.rate === undefined ? null : Number(k.rate));
+// Contracten van een kind samenvoegen: alles wat samen kan, in één keer. Contracten horen bij elkaar als alleen de datums verschillen en de periodes op
+// elkaar aansluiten (of overlappen). Het laatst lopende contract blijft en krijgt de hele periode; de uren van de andere gaan mee. De rest blijft apart.
+const MERGE_FIELDS = [
+  ['tarief', (k) => (k.rate === null || k.rate === undefined ? null : Number(k.rate))],
+  ['gastouderbureau', (k) => k.agencyId || null],
+  ['soort opvang', (k) => k.type || 'gastouder'],
+  ['contractnummer', (k) => (k.number || '').trim()],
+  ['vast aantal uren per maand', (k) => Number(k.monthlyHours || 0)],
+  ['vaste tijden', (k) => (k.schedule || []).map((d) => (d && d.open ? `${d.from}-${d.to}` : '')).join().replace(/^,+$/, '')],
+  // Bij vaste uren per maand is doorbetalen altijd aan, en zonder vaste tijden heeft de optie geen betekenis (zie README, Vakanties).
+  ['vakanties doorbetalen', (k) => !(Number(k.monthlyHours) > 0) && (k.schedule || []).some((d) => d && d.open) && !!k.paidHolidays],
+];
+const mergeDiffs = (a, b) => MERGE_FIELDS.filter(([, get]) => get(a) !== get(b)).map(([name]) => name);
 const dayAfter = (date) => { const d = new Date(`${date}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); };
-const nlDay = (date) => date.split('-').reverse().join('-');
-function mergePlan(a, b) {
-  if (![a, b].every((k) => k.start && k.end)) throw new HttpError(400, 'Samenvoegen kan niet: vul eerst bij beide contracten een startdatum en t/m datum in.');
-  const [old, keep] = [a, b].sort((x, y) => x.end.localeCompare(y.end) || x.start.localeCompare(y.start));
-  const both = (show) => `${show(old)} (contract ${nlDay(old.start)} t/m ${nlDay(old.end)}) en ${show(keep)} (contract ${nlDay(keep.start)} t/m ${nlDay(keep.end)})`;
-  const rateText = (k) => (contractRate(k) === null ? 'geen eigen tarief' : `€ ${contractRate(k).toFixed(2).replace('.', ',')}`);
-  if (contractRate(old) !== contractRate(keep)) throw new HttpError(400, `Samenvoegen kan niet: het tarief bij de contracten verschilt: ${both(rateText)}.`);
-  if ((old.type || 'gastouder') !== (keep.type || 'gastouder')) throw new HttpError(400, 'Samenvoegen kan niet: de soort opvang van de contracten verschilt.');
-  if ((old.agencyId || null) !== (keep.agencyId || null)) throw new HttpError(400, 'Samenvoegen kan niet: het gastouderbureau van de contracten verschilt.');
-  if (Number(old.monthlyHours || 0) !== Number(keep.monthlyHours || 0)) throw new HttpError(400, 'Samenvoegen kan niet: het vaste aantal uren per maand van de contracten verschilt.');
-  if (keep.start > dayAfter(old.end)) throw new HttpError(400, `Samenvoegen kan niet: er zit een periode zonder contract tussen (${nlDay(old.end)} en ${nlDay(keep.start)}).`);
-  const differs = [];   // verandert de geschreven uren en hun tarief niet, maar wel goed om te weten
-  if ((old.number || '') !== (keep.number || '')) differs.push('contractnummer');
-  if (JSON.stringify(old.schedule || null) !== JSON.stringify(keep.schedule || null)) differs.push('vaste tijden');
-  if (!!old.paidHolidays !== !!keep.paidHolidays) differs.push('vakanties doorbetalen');
-  return { old, merged: { ...keep, start: old.start < keep.start ? old.start : keep.start }, differs };
+function mergePlan(contracts) {
+  const groups = [];
+  for (const k of contracts.filter((x) => x.start && x.end).sort((x, y) => x.start.localeCompare(y.start) || x.end.localeCompare(y.end))) {
+    const g = groups.find((x) => !mergeDiffs(x.keep, k).length && k.start <= dayAfter(x.keep.end));
+    if (!g) { groups.push({ keep: k, start: k.start, ids: [k.id] }); continue; }
+    g.ids.push(k.id);
+    if (k.end >= g.keep.end) g.keep = k;
+  }
+  const merges = groups.filter((g) => g.ids.length > 1).map((g) => ({ contract: { ...g.keep, start: g.start }, removedIds: g.ids.filter((id) => id !== g.keep.id) }));
+  // Wat apart blijft, met de reden: steeds een contract en het volgende.
+  const separate = groups.slice(1).map((g, i) => {
+    const a = groups[i], diffs = mergeDiffs(a.keep, g.keep);
+    return { a: { start: a.start, end: a.keep.end }, b: { start: g.start, end: g.keep.end }, differs: diffs, gap: g.start > dayAfter(a.keep.end) };
+  });
+  return { merges, separate };
 }
 
 async function mergeContracts({ user, repo, params, body }) {
   perm.require(user, 'children:write');
   const child = await repo.getChild(v.parseId(params.id));
   if (!child) throw new HttpError(404, 'Kind niet gevonden.');
-  const ids = body && Array.isArray(body.contractIds) ? [...new Set(body.contractIds)] : [];
-  const chosen = child.contracts.filter((k) => ids.includes(k.id));
-  if (ids.length !== 2 || chosen.length !== 2) throw new HttpError(400, 'Kies twee contracten van dit kind.');
-  const { old, merged, differs } = mergePlan(...chosen);
-  const result = { contract: merged, removedId: old.id, differs };
-  if (body.preview === true) return { status: 200, jsonBody: { ...result, entries: await repo.countEntriesOfContract(old.id) } };
+  const { merges, separate } = mergePlan(child.contracts);
+  const target = new Map(merges.flatMap((m) => m.removedIds.map((id) => [id, m.contract.id])));   // oud contract -> contract dat blijft
+  if (!merges.length || (body && body.preview === true)) return { status: 200, jsonBody: { merges, separate, entries: merges.length ? await repo.countEntriesOfContracts([...target.keys()]) : 0 } };
 
-  // Eerst de uren, dan pas het contract: gaat het halverwege mis, dan bestaan beide contracten nog en kan het opnieuw.
-  let entries = await repo.moveEntries(old.id, merged.id);
-  const saved = { ...child, contracts: child.contracts.filter((k) => k.id !== old.id).map((k) => (k.id === merged.id ? merged : k)) };
+  // Eerst de uren, dan pas de contracten: gaat het halverwege mis, dan bestaan alle contracten nog en kan het opnieuw.
+  let entries = await repo.moveEntries(target);
+  const merged = new Map(merges.map((m) => [m.contract.id, m.contract]));
+  const saved = { ...child, contracts: child.contracts.filter((k) => !target.has(k.id)).map((k) => merged.get(k.id) || k) };
   await repo.saveChild(saved);
-  entries += await repo.moveEntries(old.id, merged.id);   // uren die tijdens het samenvoegen nog op het oude contract zijn geschreven
-  return { status: 200, jsonBody: { ...result, entries, child: saved } };
+  entries += await repo.moveEntries(target);   // uren die tijdens het samenvoegen nog op een oud contract zijn geschreven
+  return { status: 200, jsonBody: { merges, separate, entries, child: saved } };
 }
 
 async function deleteChild({ user, repo, params }) {
