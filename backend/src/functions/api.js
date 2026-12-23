@@ -59,6 +59,7 @@ function route(name, methods, path, handler, { auth = 'both', allowMustChange = 
 route('listChildren', ['GET'], 'children', handlers.listChildren);
 route('createChild', ['POST'], 'children', handlers.createChild);
 route('updateChild', ['PUT'], 'children/{id}', handlers.updateChild);
+route('mergeContracts', ['POST'], 'children/{id}/merge-contracts', handlers.mergeContracts);
 route('deleteChild', ['DELETE'], 'children/{id}', handlers.deleteChild);
 route('listEntries', ['GET'], 'entries', handlers.listEntries);
 route('createEntry', ['POST'], 'entries', handlers.createEntry);
