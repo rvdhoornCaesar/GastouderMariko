@@ -522,6 +522,20 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
     async deleteDocumentFile(id) {
       await (await container()).getBlockBlobClient(blobName(id)).deleteIfExists();
     },
+    async countEntriesOfContract(contractId) {
+      return (await listEntries('')).filter((e) => e.contractId === contractId).length;
+    },
+    // Zet alle uren van een contract op een ander contract. Alleen het contract verandert (Merge); een intussen verwijderde registratie blijft weg.
+    async moveEntries(fromId, toId) {
+      const t = await table('entries');
+      const list = (await listEntries('')).filter((e) => e.contractId === fromId);
+      const move = async (e) => {
+        try { await t.updateEntity({ partitionKey: scope.id, rowKey: e.id, contractId: toId }, 'Merge'); return 1; } catch (err) { if (err.statusCode === 404) return 0; throw err; }
+      };
+      let moved = 0;
+      for (let i = 0; i < list.length; i += 20) moved += (await Promise.all(list.slice(i, i + 20).map(move))).reduce((s, n) => s + n, 0);
+      return moved;
+    },
     async deleteEntriesOfContracts(contractIds) {
       const t = await table('entries');
       const ids = new Set(contractIds);

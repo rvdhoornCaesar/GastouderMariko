@@ -69,6 +69,47 @@ async function updateChild({ user, repo, params, body }) {
   return { status: 200, jsonBody: child };
 }
 
+// Twee contracten van een kind samenvoegen tot één. Het laatst lopende contract blijft (met zijn nummer, vaste tijden en doorbetaalde vakanties) en krijgt de
+// hele periode; de uren van het andere contract gaan mee. Kan alleen als de bedragen daardoor niet veranderen: zelfde tarief, soort opvang, bureau en vaste uren.
+const contractRate = (k) => (k.rate === null || k.rate === undefined ? null : Number(k.rate));
+const dayAfter = (date) => { const d = new Date(`${date}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); };
+const nlDay = (date) => date.split('-').reverse().join('-');
+function mergePlan(a, b) {
+  if (![a, b].every((k) => k.start && k.end)) throw new HttpError(400, 'Samenvoegen kan niet: vul eerst bij beide contracten een startdatum en t/m datum in.');
+  const [old, keep] = [a, b].sort((x, y) => x.end.localeCompare(y.end) || x.start.localeCompare(y.start));
+  const both = (show) => `${show(old)} (contract ${nlDay(old.start)} t/m ${nlDay(old.end)}) en ${show(keep)} (contract ${nlDay(keep.start)} t/m ${nlDay(keep.end)})`;
+  const rateText = (k) => (contractRate(k) === null ? 'geen eigen tarief' : `€ ${contractRate(k).toFixed(2).replace('.', ',')}`);
+  if (contractRate(old) !== contractRate(keep)) throw new HttpError(400, `Samenvoegen kan niet: het tarief bij de contracten verschilt: ${both(rateText)}.`);
+  if ((old.type || 'gastouder') !== (keep.type || 'gastouder')) throw new HttpError(400, 'Samenvoegen kan niet: de soort opvang van de contracten verschilt.');
+  if ((old.agencyId || null) !== (keep.agencyId || null)) throw new HttpError(400, 'Samenvoegen kan niet: het gastouderbureau van de contracten verschilt.');
+  if (Number(old.monthlyHours || 0) !== Number(keep.monthlyHours || 0)) throw new HttpError(400, 'Samenvoegen kan niet: het vaste aantal uren per maand van de contracten verschilt.');
+  if (keep.start > dayAfter(old.end)) throw new HttpError(400, `Samenvoegen kan niet: er zit een periode zonder contract tussen (${nlDay(old.end)} en ${nlDay(keep.start)}).`);
+  const differs = [];   // verandert de geschreven uren en hun tarief niet, maar wel goed om te weten
+  if ((old.number || '') !== (keep.number || '')) differs.push('contractnummer');
+  if (JSON.stringify(old.schedule || null) !== JSON.stringify(keep.schedule || null)) differs.push('vaste tijden');
+  if (!!old.paidHolidays !== !!keep.paidHolidays) differs.push('vakanties doorbetalen');
+  return { old, merged: { ...keep, start: old.start < keep.start ? old.start : keep.start }, differs };
+}
+
+async function mergeContracts({ user, repo, params, body }) {
+  perm.require(user, 'children:write');
+  const child = await repo.getChild(v.parseId(params.id));
+  if (!child) throw new HttpError(404, 'Kind niet gevonden.');
+  const ids = body && Array.isArray(body.contractIds) ? [...new Set(body.contractIds)] : [];
+  const chosen = child.contracts.filter((k) => ids.includes(k.id));
+  if (ids.length !== 2 || chosen.length !== 2) throw new HttpError(400, 'Kies twee contracten van dit kind.');
+  const { old, merged, differs } = mergePlan(...chosen);
+  const result = { contract: merged, removedId: old.id, differs };
+  if (body.preview === true) return { status: 200, jsonBody: { ...result, entries: await repo.countEntriesOfContract(old.id) } };
+
+  // Eerst de uren, dan pas het contract: gaat het halverwege mis, dan bestaan beide contracten nog en kan het opnieuw.
+  let entries = await repo.moveEntries(old.id, merged.id);
+  const saved = { ...child, contracts: child.contracts.filter((k) => k.id !== old.id).map((k) => (k.id === merged.id ? merged : k)) };
+  await repo.saveChild(saved);
+  entries += await repo.moveEntries(old.id, merged.id);   // uren die tijdens het samenvoegen nog op het oude contract zijn geschreven
+  return { status: 200, jsonBody: { ...result, entries, child: saved } };
+}
+
 async function deleteChild({ user, repo, params }) {
   perm.require(user, 'children:write');
   const id = v.parseId(params.id);
@@ -1126,4 +1167,4 @@ async function deleteAccount({ user, repo, params }) {
   return { status: 204 };
 }
 
-module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putZeroReg, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin, testHoursLogin, comparePortabase, fillPortabase, sendPortabase, listPayouts, importPayouts, importDownloads, passwordResetInfo, forgotPassword, checkLink, renewLink, resetPassword };
+module.exports = { setAccountRole, login, loginMfa, totpStart, totpEnable, totpDisable, logout, me, changePassword, listAccounts, createAccount, resetAccount, deleteAccount, listChildren, createChild, updateChild, mergeContracts, deleteChild, listEntries, createEntry, createEntries, updateEntry, deleteEntry, getSettings, putRates, putVacations, putStartDate, putOpening, putOwnChildren, putUsers, putSickDay, putHolidays, putPrefs, putMonthStatus, putZeroReg, putAgencyLinks, putCareTypes, putAgencyRates, putHoursLogin, testHoursLogin, comparePortabase, fillPortabase, sendPortabase, listPayouts, importPayouts, importDownloads, passwordResetInfo, forgotPassword, checkLink, renewLink, resetPassword };

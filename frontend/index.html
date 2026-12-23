@@ -2481,6 +2481,41 @@
     </details>`;
   }
 
+  // Twee contracten samenvoegen: de server controleert of het mag en zet de uren over. Bij meer dan twee contracten kies je welke twee.
+  function mergeControls(d) {
+    if (draftIsNew || d.contracts.length < 2) return '';
+    const pick = (id, sel) => `<div><label for="${id}">Samenvoegen</label><select id="${id}">${d.contracts.map((k, i) => `<option value="${i}" ${i === sel ? 'selected' : ''}>Contract ${i + 1}: ${esc(contractPeriod(k))}</option>`).join('')}</select></div>`;
+    return `<button class="btn secondary" id="contractMerge">Contracten samenvoegen</button>
+      ${d.contracts.length > 2 ? `<div class="grid2" style="margin-top:8px">${pick('mergeA', 0)}${pick('mergeB', 1).replace('>Samenvoegen<', '>met<')}</div>` : ''}
+      <p class="hint" style="margin:8px 0 0">Samenvoegen maakt van twee contracten één; alle uren blijven bewaard. Dat kan alleen als het tarief bij beide contracten gelijk is.</p>
+      <div class="err" id="mergeErr"></div><div class="ok" id="mergeOk" role="status"></div>`;
+  }
+  async function mergeContracts() {
+    const err = $('mergeErr'), btn = $('contractMerge'), many = draft.contracts.length > 2;
+    err.textContent = ''; $('mergeOk').textContent = '';
+    if (JSON.stringify(draft) !== draftSaved) { err.textContent = 'Er zijn wijzigingen die nog niet zijn opgeslagen. Sla ze eerst op, of kies Annuleren, en voeg daarna samen.'; return; }
+    const pair = many ? [draft.contracts[Number($('mergeA').value)], draft.contracts[Number($('mergeB').value)]] : draft.contracts;
+    if (pair[0] === pair[1]) { err.textContent = 'Kies twee verschillende contracten.'; return; }
+    const childId = draft.id, path = `children/${childId}/merge-contracts`, contractIds = pair.map((k) => k.id);
+    btn.disabled = true;
+    try {
+      const p = await api('POST', path, { contractIds, preview: true });
+      const note = p.differs.length ? `\n\nDit verschilt nu: ${p.differs.join(', ')}. Voor de hele periode geldt straks wat bij het laatste contract staat${p.contract.number ? ` (contractnummer ${p.contract.number})` : ''}.${p.differs.some((x) => x !== 'contractnummer') ? ' Doorbetaalde vakanties in de eerdere periode kunnen daardoor een ander bedrag krijgen.' : ''}` : '';
+      if (!confirm(`Deze twee contracten samenvoegen tot één contract van ${contractPeriod(p.contract)}?\n\n${p.entries === 1 ? '1 registratie gaat' : `${p.entries} registraties gaan`} mee naar dat contract; er verdwijnen geen uren.${note}\n\nDit kan niet ongedaan worden gemaakt.`)) return;
+      const r = await api('POST', path, { contractIds });
+      state.children = state.children.map((c) => (c.id === childId ? r.child : c));
+      state.entries.forEach((e) => { if (e.contractId === r.removedId) e.contractId = r.contract.id; });
+      render();
+      if (!draft || draft.id !== childId) return;
+      openChild(r.child);
+      const box = $('mergeOk') || $('childDetail').querySelector('#contractAdd').insertAdjacentElement('afterend', Object.assign(document.createElement('div'), { className: 'ok' }));
+      box.textContent = `Samengevoegd tot één contract van ${contractPeriod(r.contract)}. ${r.entries === 1 ? '1 registratie is' : `${r.entries} registraties zijn`} meegegaan.`;
+      box.scrollIntoView({ block: 'center' });
+    } catch (e) {
+      if (!e.noAccess) err.textContent = e.message;
+    } finally { btn.disabled = false; }
+  }
+
   function renderDetail() {
     const d = draft, cutoff = pastCutoff();
     const past = d.holidays.filter((h) => h.to < cutoff).length;
@@ -2505,6 +2540,7 @@
       <div class="card"><h2>Contracten</h2>
         ${d.contracts.map(contractEditor).join('') || '<div class="empty">Nog geen contract.</div>'}
         <button class="btn secondary" id="contractAdd">Contract toevoegen</button>
+        ${mergeControls(d)}
       </div>
       <div class="card"><h2>Vakanties</h2>
         ${rows.length ? rows.map(({ h, i }) => `<div class="entry ${h.to < cutoff ? 'past' : ''}"><div class="who">${nlDate(h.from)} t/m ${nlDate(h.to)}</div>
@@ -2525,12 +2561,14 @@
       </div>`;
   }
 
+  let draftSaved = '';   // het concept zoals het is opgeslagen, om te zien of er iets is gewijzigd
   function openChild(c) {
     draftIsNew = !c;
     showPastHolidays = false;
     draft = c ? JSON.parse(JSON.stringify(c)) : { firstName: '', lastName: '', name: '', birthDate: null, parents: ['', ''], contracts: [newContract()], holidays: [] };
     draft.parents = [draft.parents?.[0] ?? '', draft.parents?.[1] ?? ''];
     draft.contracts.forEach((k) => { k.schedule = k.schedule || emptyDays(); k.number = k.number || ''; });
+    draftSaved = JSON.stringify(draft);
     $('childListView').hidden = true;
     $('childDetail').hidden = false;
     renderDetail();
@@ -2634,9 +2672,10 @@
     if (b.id === 'photoRemove') { draft.photo = null; return renderDetail(); }
     if (b.id === 'childSave') return saveDraft();
     if (b.id === 'childDelete') return deleteDraft();
+    if (b.id === 'contractMerge') return mergeContracts();
     if (b.id === 'contractAdd') { const k = newContract(); contractOpen.set(k, true); draft.contracts.push(k); return renderDetail(); }
     if (b.dataset.rmc !== undefined) {
-      if (confirm('Dit contract verwijderen? De uren van dit contract verdwijnen ook zodra je opslaat.')) { draft.contracts.splice(Number(b.dataset.rmc), 1); renderDetail(); }
+      if (confirm('Dit contract verwijderen? De uren van dit contract verdwijnen ook zodra je opslaat. Wil je de uren houden, gebruik dan Contracten samenvoegen.')) { draft.contracts.splice(Number(b.dataset.rmc), 1); renderDetail(); }
       return;
     }
     if (b.id === 'holToggle') { showPastHolidays = !showPastHolidays; return renderDetail(); }
