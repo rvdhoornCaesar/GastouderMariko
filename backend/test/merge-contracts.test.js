@@ -19,7 +19,6 @@ const waitForPort = (port) => new Promise((resolve, reject) => {
       .once('error', () => { s.destroy(); Date.now() > deadline ? reject(new Error('Azurite start niet')) : setTimeout(try_, 200); });
   })();
 });
-const rejects = (p, re) => assert.rejects(p, (e) => e.status === 400 && re.test(e.message));
 
 test.before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'azurite-'));
@@ -30,64 +29,65 @@ test.before(async () => {
 });
 test.after(() => { azurite.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
 
-// Kind met een contract in 2025 en een in 2026, elk met uren.
-async function make(a = {}, b = {}, more = []) {
-  const child = { id: `k${Math.random().toString(36).slice(2, 9)}`, firstName: 'Noah', lastName: '', name: 'Noah', birthDate: null, parents: ['', ''], photo: null, holidays: [],
-    contracts: [{ id: 'oud', start: '2025-01-01', end: '2025-12-31', rate: null, number: '1', ...a }, { id: 'nieuw', start: '2026-01-01', end: '2026-12-31', rate: null, number: '2', ...b }, ...more] };
-  child.contracts.forEach((k) => { k.id = `${child.id}${k.id}`; });
+// Kind met de opgegeven contracten; op de eerste dag van elke maand van elk contract een registratie.
+let n = 0;
+async function make(...contracts) {
+  const id = `kind${String(++n).padStart(4, '0')}`;
+  const child = { id, firstName: 'Noah', lastName: '', name: 'Noah', birthDate: null, parents: ['', ''], photo: null, holidays: [],
+    contracts: contracts.map((k, i) => ({ id: `${id}c${i}`, rate: null, number: '1', monthlyHours: null, schedule: null, paidHolidays: false, agencyId: 'bibaloe', type: 'gastouder', ...k })) };
   await repo.saveChild(child);
-  const [oud, nieuw] = child.contracts.map((k) => k.id);
-  const entry = (date, contractId) => repo.saveEntry({ id: `${date}_${child.id}`, date, contractId, start: '08:00', end: '12:30', note: 'opmerking' });
-  for (let i = 1; i <= 25; i++) await entry(`2025-03-${String(i).padStart(2, '0')}`, oud);
-  await entry('2026-02-02', nieuw);
-  const merge = (extra) => call(h.mergeContracts, { params: { id: child.id }, body: { contractIds: [oud, nieuw], ...extra } });
-  return { child, oud, nieuw, merge };
+  for (const k of child.contracts) for (let m = 1; m <= 12; m++) {
+    const date = `${k.end.slice(0, 4)}-${String(m).padStart(2, '0')}-01`;
+    await repo.saveEntry({ id: `${date}_${k.id}`, date, contractId: k.id, start: '08:00', end: '12:30', note: 'opmerking' });
+  }
+  const merge = (body = {}, user = admin) => call(h.mergeContracts, { user, params: { id }, body }).then((r) => r.jsonBody);
+  const periods = async () => (await repo.getChild(id)).contracts.map((k) => `${k.id.slice(-2)} ${k.start} ${k.end}`);
+  const count = async (i) => (await repo.countEntriesOfContracts([`${id}c${i}`]));
+  return { id, merge, periods, count };
 }
-const ofContract = async (id) => (await repo.forInstance('main').listEntriesOfMonth('2025-03')).concat(await repo.listEntriesOfMonth('2026-02')).filter((e) => e.contractId === id);
+const Y = (y, k) => ({ start: `${y}-01-01`, end: `${y}-12-31`, ...k });
+const days = (from) => Array.from({ length: 7 }, (_, i) => (i ? { open: false, from: null, to: null } : { open: true, from, to: '17:00' }));
 
-test('samenvoegen: alle uren gaan mee, het laatste contract blijft met de hele periode', async () => {
-  const { child, oud, nieuw, merge } = await make({ rate: 8.5 }, { rate: 8.5 });
-  const pre = (await merge({ preview: true })).jsonBody;
-  assert.equal(pre.entries, 25);
-  assert.deepEqual(pre.differs, ['contractnummer']);
-  assert.equal((await ofContract(oud)).length, 25);   // de controle verandert niets
-  assert.equal((await repo.getChild(child.id)).contracts.length, 2);
+test('2025 en 2026 bij hetzelfde bureau worden één, 2027 bij een ander bureau blijft apart', async () => {
+  const c = await make(Y(2025), Y(2026), Y(2027, { agencyId: 'wecare' }));
+  const pre = await c.merge({ preview: true });
+  assert.equal(pre.entries, 12);
+  assert.deepEqual(pre.separate.map((x) => [x.a.start, x.b.start, x.differs, x.gap]), [['2025-01-01', '2027-01-01', ['gastouderbureau'], false]]);
+  assert.equal((await c.periods()).length, 3);   // de controle verandert niets
+  assert.equal(await c.count(0), 12);
 
-  const res = (await merge()).jsonBody;
-  assert.equal(res.entries, 25);
-  const [k, ...rest] = (await repo.getChild(child.id)).contracts;
-  assert.equal(rest.length, 0);
-  assert.deepEqual([k.id, k.start, k.end, k.rate, k.number], [nieuw, '2025-01-01', '2026-12-31', 8.5, '2']);
-  assert.equal((await ofContract(oud)).length, 0);
-  const moved = await ofContract(nieuw);
-  assert.equal(moved.length, 26);
-  assert.ok(moved.every((e) => e.start === '08:00' && e.end === '12:30' && e.note === 'opmerking'));
+  assert.equal((await c.merge()).entries, 12);
+  assert.deepEqual(await c.periods(), ['c1 2025-01-01 2026-12-31', 'c2 2027-01-01 2027-12-31']);
+  assert.deepEqual([await c.count(0), await c.count(1), await c.count(2)], [0, 24, 12]);
+  const [e] = (await repo.listEntriesOfMonth('2025-03')).filter((x) => x.id.endsWith(`${c.id}c0`));
+  assert.deepEqual([e.contractId, e.start, e.end, e.note], [`${c.id}c1`, '08:00', '12:30', 'opmerking']);
+  assert.deepEqual((await c.merge()).merges, []);   // nog een keer: niets meer te doen
 });
 
-test('samenvoegen mag ook zonder eigen tarief en met overlappende periodes', async () => {
-  const { child, merge } = await make({}, { start: '2025-01-01' });
-  assert.equal((await merge()).jsonBody.entries, 25);
-  assert.equal((await repo.getChild(child.id)).contracts.length, 1);
+test('meer dan twee aansluitende contracten, overlap en gelijke tarieven worden ook samengevoegd', async () => {
+  const c = await make(Y(2027, { rate: 8.5 }), Y(2025, { rate: 8.5 }), Y(2026, { rate: 8.5, start: '2025-01-01' }));
+  assert.equal((await c.merge()).entries, 24);
+  assert.deepEqual(await c.periods(), ['c0 2025-01-01 2027-12-31']);
+  assert.equal(await c.count(0), 36);
 });
 
-test('samenvoegen wordt geweigerd als bedragen zouden veranderen; er verandert dan niets', async () => {
-  for (const [a, b, re] of [
-    [{ rate: 8 }, { rate: 8.5 }, /tarief.*€ 8,00.*€ 8,50/], [{}, { rate: 8.5 }, /geen eigen tarief.*€ 8,50/], [{ rate: 0 }, {}, /€ 0,00.*geen eigen tarief/],
-    [{ type: 'bso' }, {}, /soort opvang/], [{ agencyId: 'abc' }, {}, /gastouderbureau/], [{ monthlyHours: 20 }, {}, /vaste aantal uren/], [{ end: '2025-12-30' }, {}, /zonder contract/],
+test('verschilt er meer dan de datums, of sluiten ze niet aan, dan verandert er niets', async () => {
+  for (const [a, b, differs, gap] of [
+    [{ rate: 8 }, { rate: 8.5 }, ['tarief']], [{}, { rate: 8.5 }, ['tarief']], [{ rate: 0 }, {}, ['tarief']], [{ agencyId: null }, {}, ['gastouderbureau']],
+    [{ type: 'bso' }, {}, ['soort opvang']], [{ number: '2' }, {}, ['contractnummer']], [{ monthlyHours: 20 }, {}, ['vast aantal uren per maand']],
+    [{ schedule: days('08:00') }, { schedule: days('09:00') }, ['vaste tijden']], [{ schedule: days('08:00') }, { schedule: days('08:00'), paidHolidays: true }, ['vakanties doorbetalen']],
+    [{ end: '2025-12-30' }, {}, [], true],
   ]) {
-    const { child, oud, merge } = await make(a, b);
-    await rejects(merge({ preview: true }), re);
-    await rejects(merge(), re);
-    assert.equal((await ofContract(oud)).length, 25);
-    assert.equal((await repo.getChild(child.id)).contracts.length, 2);
+    const c = await make(Y(2025, a), Y(2026, b));
+    const before = await c.periods(), r = await c.merge();
+    assert.deepEqual([r.merges, r.separate[0].differs, r.separate[0].gap], [[], differs, !!gap]);
+    assert.deepEqual(await c.periods(), before);
+    assert.equal(await c.count(0), 12);
   }
 });
 
-test('samenvoegen: een derde contract blijft staan, verkeerde keuzes en rechten', async () => {
-  const { child, oud, nieuw, merge } = await make({}, {}, [{ id: 'derde', start: '2027-01-01', end: '2027-12-31', rate: 9 }]);
-  await rejects(merge({ contractIds: [oud, oud] }), /Kies twee/);
-  await rejects(merge({ contractIds: [oud, 'onbekend'] }), /Kies twee/);
-  await assert.rejects(call(h.mergeContracts, { user: { ...admin, role: 'gebruiker' }, params: { id: child.id }, body: { contractIds: [oud, nieuw] } }), (e) => e.status === 403);
-  await merge();
-  assert.deepEqual((await repo.getChild(child.id)).contracts.map((k) => k.id), [nieuw, `${child.id}derde`]);
+test('samenvoegen kan alleen als beheerder', async () => {
+  const c = await make(Y(2025), Y(2026));
+  await assert.rejects(c.merge({}, { ...admin, role: 'gebruiker' }), (e) => e.status === 403);
+  assert.equal((await c.periods()).length, 2);
 });
