@@ -1052,6 +1052,31 @@
     return { rate: g, source: g === null ? null : 'algemeen' };
   }
   const rateFor = (x, date) => (!x ? null : rateInfo(x.contract, date).rate);
+  // Houdt per contract bij voor welke uren geen tarief bekend is; html() is de melding (leeg als alles een tarief heeft). perMonth: ook de uren per maand noemen.
+  function missingRates() {
+    const per = new Map();
+    return {
+      add(x, date, min, whole) {   // whole: vaste uren voor de hele maand (zonder dag)
+        if (!(min > 0)) return;
+        const id = x ? x.contract.id : '', o = per.get(id) || { x, min: 0, months: new Map(), days: new Set(), fixed: false };
+        const m = date.slice(0, 7);
+        o.min += min; o.months.set(m, (o.months.get(m) || 0) + min);
+        if (whole) o.fixed = true; else o.days.add(date);
+        per.set(id, o);
+      },
+      html(perMonth) {
+        if (!per.size) return '';
+        const items = [...per.values()].sort((a, b) => label(a.x).localeCompare(label(b.x), 'nl')).map((o) => {
+          const days = [...o.days].sort(), first = days[0], last = days[days.length - 1];
+          const kind = o.x ? [typeLabel(typeOf(o.x.contract)), o.x.contract.agencyId && agencyName(o.x.contract.agencyId)].filter(Boolean).join(', ') : '';
+          const months = [...o.months].sort((a, b) => a[0].localeCompare(b[0])).map(([m, min]) => `${MONTHS_LONG[Number(m.slice(5)) - 1]} ${fmt(Math.round(min))}`);
+          const when = [days.length ? (first === last ? `op ${nlDate(first)}` : `van ${nlDate(first)} t/m ${nlDate(last)}`) : '', o.fixed ? 'vaste uren per maand' : ''].filter(Boolean).join(' en ');
+          return `<li><strong>${esc(label(o.x))}</strong>${kind ? ` (${esc(kind)})` : ''}: ${fmt(Math.round(o.min))} uur zonder tarief, ${when}${perMonth ? ` (${months.join(', ')})` : ''}</li>`;
+        });
+        return `Voor deze uren is geen tarief bekend (het bedrag telt als € 0):<ul style="margin:4px 0;padding-left:20px">${items.join('')}</ul>${can('settings:write') ? 'Voeg een algemeen tarief toe bij Instellingen of vul een tarief in bij het contract.' : 'Vraag een beheerder een tarief toe te voegen.'}`;
+      },
+    };
+  }
   const enabledTypes = () => state.settings.enabledTypes || ['gastouder'];
   // Status van de uren van een kind in een maand: geen status, uren ingediend of betaald (ter voorbereiding op een koppeling met het bureau).
   const STATUS_LABEL = { geen: 'Geen status', ingediend: 'Uren ingediend', betaald: 'Betaald' };
@@ -1598,7 +1623,7 @@
     const list = monthEntries();
     const { factor } = state.settings.opening;
     const per = {};
-    let missing = false;
+    const missing = missingRates();
     const bucket = (x, cid) => (per[cid] ||= { x, min: 0, fixedMin: 0, holidayMin: 0, outsideMin: 0, eur: 0, rates: new Set() });
     const holidayEntries = paidHolidayEntries(m, list), drop = fixedWrittenDrop(m, list);
     [...list, ...holidayEntries].forEach((e) => {
@@ -1610,14 +1635,14 @@
       p.outsideMin += Math.round(outside);
       if (e.holiday) p.holidayMin += Math.round(inside + outside);
       p.eur += ((inside + outside * factor) / 60) * (rate ?? 0);
-      if (rate === null) missing = true; else p.rates.add(rate);
+      if (rate === null) missing.add(x, e.date, inside + outside); else p.rates.add(rate);
     });
     fixedContracts(m).forEach((x) => {
       const hours = Number(x.contract.monthlyHours), rate = rateFor(x, m + '-01'), p = bucket(x, x.contract.id);
       p.fixedMin += Math.round(hours * 60);
       p.min += Math.round(hours * 60);
       p.eur += hours * (rate ?? 0);
-      if (rate === null) missing = true; else p.rates.add(rate);
+      if (rate === null) missing.add(x, m + '-01', hours * 60, true); else p.rates.add(rate);
     });
     const outsideContract = list.filter((e) => { const x = findContract(e.contractId); return x && contractWarning(x.contract, e.date); }).length;
     const capDays = [...new Set(list.map((e) => e.date))].filter((d) => capacityIssues(d).length);
@@ -1641,7 +1666,7 @@
     $('summary').innerHTML = rows.length
       ? `<table><tr><th>Kind – contract</th><th class="num">Uren</th><th class="num">Tarief</th><th class="num">Bedrag</th></tr>${rows.join('')}
          <tr><th>Totaal</th><th class="num${allPaidMonth ? ' paid' : ''}">${fmt(totMin)}</th><th></th><th class="num${allPaidMonth ? ' paid' : ''}">${euro(totEur)}</th></tr></table>
-         ${missing ? `<div class="warn">Voor sommige uren is geen tarief bekend (bedrag telt als € 0). ${can('settings:write') ? 'Voeg een algemeen tarief toe bij Instellingen of vul een tarief in bij het contract.' : 'Vraag een beheerder een tarief toe te voegen.'}</div>` : ''}
+         ${missing.html() ? `<div class="warn">${missing.html()}</div>` : ''}
          ${outsideContract ? `<div class="warn">${outsideContract} registratie${outsideContract === 1 ? '' : 's'} ${outsideContract === 1 ? 'valt' : 'vallen'} buiten de contractperiode.</div>` : ''}
          ${capDays.length ? `<div class="warn">Op ${capDays.length} dag${capDays.length === 1 ? '' : 'en'} zijn er te veel kinderen tegelijk (${capDays.map(nlDate).join(', ')}). Zie de dag in het tabblad Uren invullen.</div>` : ''}`
       : '<div class="empty">Geen uren in deze maand.</div>';
@@ -2184,7 +2209,7 @@
     const { factor } = state.settings.opening;
     await Promise.all(months.map((m) => guard(() => ensureMonth(m))));
     const cells = months.map(() => new Map()), kids = new Map();
-    let missing = false;
+    const missing = missingRates();
     const bump = (i, child, key, eur) => {
       kids.set(child.id, child);
       const c = cells[i].get(child.id) || { w: 0, p: 0, v: 0 };
@@ -2196,13 +2221,13 @@
         const x = findContract(it.contractId);
         if (!x) return;
         const rate = rateFor(x, date), { inside, outside } = splitMinutes({ date, start: it.start, end: it.end });
-        if (rate === null) missing = true;
         const d = it.kind === 'written' && plan.drop.get(it.contractId), keep = d ? (d.written - d.min) / d.written : 1;   // vaste uren: alleen het meerdere telt
+        if (rate === null) missing.add(x, date, keep * (inside + outside));
         bump(i, it.child, it.kind === 'written' ? 'w' : 'p', keep * ((inside + outside * factor) / 60) * (rate ?? 0));
       }));
       fixedContracts(m).forEach((x) => {
         const hours = Number(x.contract.monthlyHours), rate = rateFor(x, m + '-01');
-        if (rate === null) missing = true;
+        if (rate === null) missing.add(x, m + '-01', hours * 60, true);
         bump(i, x.child, 'v', hours * (rate ?? 0));
       });
     });
@@ -2242,7 +2267,7 @@
     $('finTable').innerHTML = kids.length ? `<table class="fin-table sticky"><tr><th>Maand</th>${kids.map((c) => `<th class="num">${esc(firstName(c))}</th>`).join('')}<th class="num">Totaal</th></tr>${rows}
       <tr><th>Totaal ${year}</th>${kids.map((c) => `<th class="num${paid.kidPaid(c.id) ? ' paid' : ''}">${euro(colTot.get(c.id))}</th>`).join('')}<th class="num${paid.allPaid() ? ' paid' : ''}">${euro(grand)}</th></tr></table>` : `<div class="empty">Geen uren in ${year}.</div>`;
     $('finStatusLegend').innerHTML = kids.length ? statusLegend(year) : '';
-    $('finWarn').textContent = missing ? `Voor sommige uren is geen tarief bekend (het bedrag telt als € 0). ${can('settings:write') ? 'Voeg een algemeen tarief toe bij Instellingen of vul een tarief in bij het contract.' : 'Vraag een beheerder een tarief toe te voegen.'}` : '';
+    $('finWarn').innerHTML = missing.html(true);
 
     await renderYear(year, months.map((m, i) => [...cells[i].values()].reduce((t, c) => t + cellSum(c), 0)), nowM, seq);
     if (seq !== finSeq) return;
