@@ -206,7 +206,7 @@ test('downloads ophalen naar Documenten: mappen, vervaldatum, nieuwe versies, ni
   await assert.rejects(imp({ user: { ...user, role: 'gebruiker' } }), (e) => e.status === 403);
 
   let r = (await imp()).jsonBody;
-  assert.deepEqual(r, { found: 9, site: 'bureau-test.opvanguren.nl', kinds: { jaaroverzicht: 2, kwalificatie: 3, algemeen: 2, formulier: 2 }, morePages: false, added: 8, updated: 0, notFile: 1, left: 0, failed: [{ title: 'Jaaroverzicht 2026 (factuurstelsel)', message: 'geen bestand maar een webpagina' }] });
+  assert.deepEqual(r, { found: 9, kinds: { jaaroverzicht: 2, kwalificatie: 3, algemeen: 2, formulier: 2 }, morePages: false, added: 8, updated: 0, notFile: 1, left: 0, failed: [{ title: 'Jaaroverzicht 2026 (factuurstelsel)', message: 'geen bestand maar een webpagina' }] });
   const docs = await repo.listDocuments();
   const by = (t) => docs.find((d) => d.title === t);
   assert.deepEqual([by('Jaaroverzicht 2026 (kasstelsel)').category, by('Jaaroverzicht 2026 (kasstelsel)').period], ['jaaroverzicht', '2026-12']);

@@ -1539,6 +1539,7 @@
   const pbFillable = (x) => pbHasApp(x) && ((x.status === 'verschil' && x.editable) || (x.status === 'ontbreekt' && x.creatable));
   const pbSendable = (x) => x.status === 'gelijk' && x.editable && pbHasApp(x);
   const pbAgencies = () => (state.settings.agencies || []).filter((a) => a.hoursSystem === 'portabase' && a.hoursUrl && (state.settings.hoursLogins || []).some((l) => l.agencyId === a.id));
+  const pbName = (id) => (pbAgencies().find((a) => a.id === id) || {}).name || 'het bureau';
   function renderPb() {
     const list = can('settings:write') ? pbAgencies() : [];
     $('pbCard').hidden = !list.length;
@@ -3313,7 +3314,8 @@
     el.hidden = !fresh.length;
     if (!fresh.length) return;
     const show = fresh.slice(0, 5);
-    el.innerHTML = `<span aria-hidden="true">📄</span><div class="grow"><strong>${fresh.length === 1 ? 'Nieuw document' : `${fresh.length} nieuwe documenten`} uit Portabase:</strong>
+    const from = [...new Set(fresh.map((d) => ((state.settings.agencies || []).find((a) => a.id === d.agencyId) || {}).name || 'het bureau'))].join(', ');
+    el.innerHTML = `<span aria-hidden="true">📄</span><div class="grow"><strong>${fresh.length === 1 ? 'Nieuw document' : `${fresh.length} nieuwe documenten`} van ${esc(from)}:</strong>
       ${show.map((d) => `<button class="link" type="button" data-newdoc="${esc(d.id)}">${esc(d.title)}</button>`).join(', ')}${fresh.length > show.length ? ` en nog ${fresh.length - show.length}. <button class="link" type="button" data-newall="1">Alle nieuwe bekijken</button>` : ''}</div>
       <button class="link" type="button" data-newseen="1" title="Alles als gezien markeren" aria-label="Alles als gezien markeren">✕</button>`;
   }
@@ -3373,7 +3375,7 @@
       const r = await api('POST', 'portabase/downloads', { agencyId: id });
       const kindNl = { jaaroverzicht: 'jaaroverzichten', kwalificatie: 'kwalificaties', algemeen: 'algemeen', formulier: 'formulieren' };
       const perKind = Object.entries(r.kinds || {}).map(([k, n]) => `${n} ${kindNl[k] || k}`).join(', ');
-      $('dlOk').textContent = `${r.found} documenten gevonden op ${r.site}${perKind ? ` (${perKind})` : ''}: ${r.added} nieuw opgehaald${r.updated ? `, ${r.updated} vervaldatum bijgewerkt` : ''}.${r.left ? ` Nog ${r.left} te gaan: klik nog een keer.` : ''}${r.morePages ? ' Portabase heeft meer pagina\'s dan de app leest; laat dit weten.' : ''}`;
+      $('dlOk').textContent = `${r.found} documenten gevonden bij ${pbName(id)}${perKind ? ` (${perKind})` : ''}: ${r.added} nieuw opgehaald${r.updated ? `, ${r.updated} vervaldatum bijgewerkt` : ''}.${r.left ? ` Nog ${r.left} te gaan: klik nog een keer.` : ''}${r.morePages ? ` ${pbName(id)} heeft meer pagina's dan de app leest; laat dit weten.` : ''}`;
       $('dlErr').textContent = failedText(r.failed);
       await loadDocs();
     } catch (e) { if (!e.noAccess) $('dlErr').textContent = e.message; }
@@ -3576,9 +3578,9 @@
       const parts = [`${r.added} nieuw`, r.updated ? `${r.updated} bijgewerkt` : '', r.files ? `${r.files} specificatie${r.files === 1 ? '' : 's'} bij Documenten gezet` : ''].filter(Boolean);
       // Niets nieuws: zeggen waarom, anders lijkt de knop niets te doen.
       const idle = !r.added && !r.updated && !r.files && !r.partial && !r.filesLeft;
-      const none = r.total ? `Niets nieuws: alle uitbetalingen die Portabase bij dit bureau toont, waren al opgehaald (${r.total}).` : 'Geen uitbetalingen gevonden in Portabase.';
-      $('ppOk').textContent = `${idle ? none : `Opgehaald: ${parts.join(', ')}.`}${r.noFile ? ` Bij ${r.noFile} staat in Portabase (nog) geen specificatie om te downloaden.` : ''}${r.partial || r.filesLeft ? ` Nog niet alles (${r.filesLeft ? `${r.filesLeft} specificaties te gaan` : 'nog oudere pagina\'s'}): klik nog een keer.` : ''}`;
-      $('ppErr').textContent = [r.unread ? `${r.unread} regel${r.unread === 1 ? '' : 's'} in Portabase niet herkend (ander betalingsnummer dan verwacht); laat dit weten.` : '', failedText(r.failed)].filter(Boolean).join(' ');
+      const none = r.total ? `Niets nieuws: alle uitbetalingen van ${pbName(id)} waren al opgehaald (${r.total}).` : `Geen uitbetalingen gevonden bij ${pbName(id)}.`;
+      $('ppOk').textContent = `${idle ? none : `Opgehaald bij ${pbName(id)}: ${parts.join(', ')}.`}${r.noFile ? ` Bij ${r.noFile} staat er (nog) geen specificatie om te downloaden.` : ''}${r.partial || r.filesLeft ? ` Nog niet alles (${r.filesLeft ? `${r.filesLeft} specificaties te gaan` : 'nog oudere pagina\'s'}): klik nog een keer.` : ''}`;
+      $('ppErr').textContent = [r.unread ? `${r.unread} regel${r.unread === 1 ? '' : 's'} bij ${pbName(id)} niet herkend (ander betalingsnummer dan verwacht); laat dit weten.` : '', failedText(r.failed)].filter(Boolean).join(' ');
       await loadPayouts(true);
       if (r.files) loadDocs();
       renderPay(fin.year);
