@@ -481,12 +481,15 @@ async function importPayouts({ user, repo, body, env, now = new Date(), fetchImp
   const auto = !!(body && body.auto);
   const prevSync = await repo.getPayoutSync(agencyId);
   if (auto && prevSync && prevSync.at && now - new Date(prevSync.at) < AUTO_HOURS * 3600000 && prevSync.complete && !prevSync.filesLeft) return { status: 200, jsonBody: { skipped: true } };
+  const deadline = Date.now() + budgetMs;   // inclusief het inloggen
   const { agency, session } = await portabaseLogin({ repo, agencyId, env, now, fetchImpl });
-  const deadline = Date.now() + budgetMs;
   const known = new Map((await repo.listPayouts()).filter((p) => p.agencyId === agencyId).map((p) => [p.number, p]));
-  const sync = prevSync ? { complete: prevSync.complete, nextPage: prevSync.nextPage } : { complete: false, nextPage: 1 };
+  // Vroeger werd een bestand dat geen pdf was voorgoed overgeslagen (docId 'geen'); nu telt dat als mislukt, zodat de knop het opnieuw probeert.
+  for (const p of known.values()) if (p.docId === 'geen') { p.docId = null; p.fileError = 'geen pdf'; p.fileTries = 3; }
+  // v 2: van vóór deze versie kan 'complete' te vroeg gezet zijn (paginering niet herkend); dan één keer alle pagina's opnieuw lezen.
+  const sync = prevSync ? { v: 2, complete: !!prevSync.complete && prevSync.v === 2, nextPage: prevSync.complete ? 1 : prevSync.nextPage } : { v: 2, complete: false, nextPage: 1 };
   const changed = new Map();
-  let added = 0, updated = 0, partial = false;
+  let added = 0, updated = 0, unread = 0, partial = false;
   const take = (list) => {
     let fresh = 0;
     for (const p of list) {
@@ -505,6 +508,7 @@ async function importPayouts({ user, repo, body, env, now = new Date(), fetchImp
       if (Date.now() > deadline) { partial = true; break; }
       const r = portabase.parsePayouts(await session.get(`/financieel/uitbetalingen?page=${page}`));
       const fresh = take(r.payouts);
+      unread += r.unread;
       if (!r.payouts.length || page >= r.lastPage) { sync.complete = true; sync.nextPage = 1; break; }
       if (!sync.complete) sync.nextPage = Math.max(sync.nextPage || 1, page + 1);
       if (!fresh && sync.complete) break;
@@ -515,10 +519,18 @@ async function importPayouts({ user, repo, body, env, now = new Date(), fetchImp
     await repo.setPayoutSync(agencyId, { ...sync, at: now.toISOString() });
     portabaseFail(e);
   }
+  // Meteen bewaren, en hieronder na elk bestand: breekt Azure het verzoek af, dan gaat er niets verloren en komt er niets dubbel.
+  if (changed.size) await repo.savePayouts([...changed.values()]);
   // De pdf's (nieuwste eerst), alleen met de module Documenten. Een document dat de gebruiker heeft verwijderd, komt niet terug.
-  let files = 0, filesLeft = 0;
+  let files = 0, filesLeft = 0, noFile = 0;
   const failed = [];
   if (perm.hasModule(user, 'documenten') && perm.can(user, 'documents:write')) {
+    noFile = [...known.values()].filter((p) => !p.downloadId && !p.docId).length;
+    const fail = async (p, message) => {
+      p.fileError = message; p.fileTries = (p.fileTries || 0) + 1;
+      await repo.savePayouts([p]);
+      failed.push({ title: `Uitbetaling ${p.number}`, message });
+    };
     // Mislukt downloaden (fileError): met de hand opnieuw, automatisch na 3 keer niet meer.
     const todo = [...known.values()].filter((p) => p.downloadId && !p.docId && !(auto && p.fileTries >= 3)).sort((a, b) => Number(!!a.fileError) - Number(!!b.fileError) || b.number.localeCompare(a.number));
     for (const p of todo) {
@@ -527,22 +539,20 @@ async function importPayouts({ user, repo, body, env, now = new Date(), fetchImp
       try { file = await session.getFile(`/menu/overzicht/download?t=payment&id=${p.downloadId}`, { timeoutMs: Math.max(5000, Math.min(30000, deadline - Date.now())) }); }
       catch (e) {
         if (!(e instanceof portabase.PortabaseError)) throw e;
-        p.fileError = e.message; p.fileTries = (p.fileTries || 0) + 1; changed.set(p.number, p);
-        failed.push({ title: `Uitbetaling ${p.number}`, message: e.message });
+        await fail(p, e.message);
         continue;
       }
-      if (!file.buf.length || file.buf.length > 10 * 1024 * 1024 || file.buf.subarray(0, 4).toString('latin1') !== '%PDF') { p.docId = 'geen'; changed.set(p.number, p); failed.push({ title: `Uitbetaling ${p.number}`, message: `geen pdf maar ${/html/i.test(file.contentType) ? 'een webpagina' : (file.contentType || 'iets onbekends')}` }); continue; }
+      if (!file.buf.length || file.buf.length > 10 * 1024 * 1024 || file.buf.subarray(0, 4).toString('latin1') !== '%PDF') { await fail(p, `geen pdf maar ${/html/i.test(file.contentType) ? 'een webpagina' : (file.contentType || 'iets onbekends')}`); continue; }
       const doc = { id: require('node:crypto').randomBytes(8).toString('hex'), title: `Uitbetaling ${p.number} ${p.description}`.slice(0, 120), category: 'uitbetaling', childId: null, agencyId, expires: null, period: p.month || null,
         note: `Uitbetalingsspecificatie uit Portabase (${agency.name}).`.slice(0, 500), fileName: `uitbetaling-${p.number}.pdf`, contentType: 'application/pdf', size: file.buf.length, by: user.email, at: now.toISOString(), ...(auto ? { unseen: true } : {}) };
       await repo.putDocumentFile(doc.id, file.buf, doc.contentType);
       await repo.saveDocument(doc);
       delete p.fileError; delete p.fileTries;
-      p.docId = doc.id; changed.set(p.number, p); files++;
+      p.docId = doc.id; await repo.savePayouts([p]); files++;
     }
   }
-  if (changed.size) await repo.savePayouts([...changed.values()]);
   await repo.setPayoutSync(agencyId, { ...sync, at: now.toISOString(), filesLeft });
-  return { status: 200, jsonBody: { added, updated, total: known.size, files, filesLeft, failed, partial, complete: !!sync.complete } };
+  return { status: 200, jsonBody: { added, updated, total: known.size, files, filesLeft, noFile, unread, failed, partial, complete: !!sync.complete } };
 }
 
 // --- Downloads uit Portabase (module Documenten): /downloads met jaaroverzichten, kwalificaties (met Geldig tot als vervaldatum),
@@ -583,11 +593,13 @@ async function importDownloads({ user, repo, body, env, now = new Date(), fetchI
   const prev = await repo.getDownloadSync(agencyId);
   // Automatisch (na het openen van de app): hoogstens eens per AUTO_HOURS uur per bureau, en alleen als er al eens is opgehaald zonder fout.
   if (auto && prev && prev.at && now - new Date(prev.at) < AUTO_HOURS * 3600000 && !prev.left) return { status: 200, jsonBody: { skipped: true } };
+  const deadline = Date.now() + budgetMs;   // inclusief het inloggen
   const { agency, session } = await portabaseLogin({ repo, agencyId, env, now, fetchImpl });
-  const deadline = Date.now() + budgetMs;
   let items;
   try { items = portabase.parseDownloads(await session.get('/downloads')); } catch (e) { portabaseFail(e); }
   const state = prev || { items: {} };
+  // Vroeger werd iets dat geen bestand was voorgoed overgeslagen (docId 'geen'); nu telt dat als mislukt, zodat de knop het opnieuw probeert.
+  for (const [key, st] of Object.entries(state.items)) if (st.docId === 'geen' && !st.error) state.items[key] = { ...st, docId: null, error: 'geen bestand', tries: 3 };
   const save = () => repo.setDownloadSync(agencyId, { ...state, at: now.toISOString(), left });
   let added = 0, updated = 0, notFile = 0, left = 0;
   const failed = [];
@@ -615,7 +627,12 @@ async function importDownloads({ user, repo, body, env, now = new Date(), fetchI
       continue;
     }
     const ext = file.buf.length && file.buf.length <= docs.MAX_BYTES ? fileExt(file.buf, file.fileName || it.fileName) : null;
-    if (!ext) { state.items[it.key] = { docId: 'geen', version: it.version, at: now.toISOString() }; notFile++; failed.push({ title: it.title, message: `geen bestand maar ${/html/i.test(file.contentType) ? 'een webpagina' : (file.contentType || 'iets onbekends')}` }); continue; }
+    if (!ext) {
+      const message = `geen bestand maar ${/html/i.test(file.contentType) ? 'een webpagina' : (file.contentType || 'iets onbekends')}`;
+      state.items[it.key] = { docId: null, error: message, tries: ((st && st.tries) || 0) + 1, version: it.version, at: now.toISOString() };
+      notFile++; failed.push({ title: it.title, message });
+      continue;
+    }
     const base = (file.fileName || it.fileName || it.title).replace(/\.[a-z0-9]{1,5}$/i, '').replace(/[\\/"\u0000-\u001f]/g, '_').trim().slice(0, 140) || 'document';
     const period = it.kind === 'jaaroverzicht' ? `${it.year}-12` : ((it.issued || it.changed || '').slice(0, 7) || null);
     const doc = { id: require('node:crypto').randomBytes(8).toString('hex'), title: it.title.slice(0, 120), category: categoryOfDownload(it), childId: null, agencyId,
@@ -626,7 +643,7 @@ async function importDownloads({ user, repo, body, env, now = new Date(), fetchI
     await repo.saveDocument(doc);
     state.items[it.key] = { docId: doc.id, version: it.version, at: now.toISOString() };
     added++;
-    if (added % 5 === 0) await save();
+    await save();   // na elk bestand: breekt Azure het verzoek af, dan komt er de volgende keer niets dubbel
   }
   await save();
   return { status: 200, jsonBody: { found: items.length, added, updated, notFile, left, failed } };

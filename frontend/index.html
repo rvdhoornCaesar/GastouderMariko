@@ -3362,7 +3362,7 @@
   function renderDlBox() {
     const ags = pbAgencies();
     $('dlBox').hidden = !ags.length || !can('documents:write');
-    $('dlButtons').innerHTML = ags.map((a) => `<button class="btn secondary small" type="button" data-dlget="${esc(a.id)}">Ophalen uit Portabase${ags.length > 1 ? ` (${esc(a.name)})` : ''}</button>`).join('');
+    $('dlButtons').innerHTML = ags.map((a) => `<button class="btn secondary small" type="button" data-dlget="${esc(a.id)}">Ophalen uit Portabase (${esc(a.name)})</button>`).join('');
   }
   $('dlButtons').addEventListener('click', async (ev) => {
     const id = ev.target.dataset.dlget;
@@ -3560,7 +3560,7 @@
     const ags = typeof pbAgencies === 'function' ? pbAgencies() : [];
     $('ppBox').hidden = !ags.length || !can('costs:write');
     if ($('ppBox').hidden) return;
-    $('ppButtons').innerHTML = ags.map((a) => `<button class="btn secondary small" type="button" data-ppget="${esc(a.id)}">Uitbetalingen ophalen uit Portabase${ags.length > 1 ? ` (${esc(a.name)})` : ''}</button>`).join('');
+    $('ppButtons').innerHTML = ags.map((a) => `<button class="btn secondary small" type="button" data-ppget="${esc(a.id)}">Uitbetalingen ophalen uit Portabase (${esc(a.name)})</button>`).join('');
     const n = (pay.payouts || []).length, last = Object.values(pay.sync || {}).filter(Boolean).map((x) => x.at).sort().pop();
     $('ppInfo').textContent = n ? ` ${n} uitbetaling${n === 1 ? '' : 'en'} bekend${last ? `, laatst opgehaald ${nlDate(last.slice(0, 10))}` : ''}.` : ' Nog niet opgehaald.';
   }
@@ -3572,8 +3572,11 @@
     try {
       const r = await api('POST', 'portabase/payouts', { agencyId: id });
       const parts = [`${r.added} nieuw`, r.updated ? `${r.updated} bijgewerkt` : '', r.files ? `${r.files} specificatie${r.files === 1 ? '' : 's'} bij Documenten gezet` : ''].filter(Boolean);
-      $('ppOk').textContent = `Opgehaald: ${parts.join(', ')}.${r.partial || r.filesLeft ? ` Nog niet alles (${r.filesLeft ? `${r.filesLeft} specificaties te gaan` : 'nog oudere pagina\'s'}): klik nog een keer.` : ''}`;
-      $('ppErr').textContent = failedText(r.failed);
+      // Niets nieuws: zeggen waarom, anders lijkt de knop niets te doen.
+      const idle = !r.added && !r.updated && !r.files && !r.partial && !r.filesLeft;
+      const none = r.total ? `Niets nieuws: alle uitbetalingen die Portabase bij dit bureau toont, waren al opgehaald (${r.total}).` : 'Geen uitbetalingen gevonden in Portabase.';
+      $('ppOk').textContent = `${idle ? none : `Opgehaald: ${parts.join(', ')}.`}${r.noFile ? ` Bij ${r.noFile} staat in Portabase (nog) geen specificatie om te downloaden.` : ''}${r.partial || r.filesLeft ? ` Nog niet alles (${r.filesLeft ? `${r.filesLeft} specificaties te gaan` : 'nog oudere pagina\'s'}): klik nog een keer.` : ''}`;
+      $('ppErr').textContent = [r.unread ? `${r.unread} regel${r.unread === 1 ? '' : 's'} in Portabase niet herkend (ander betalingsnummer dan verwacht); laat dit weten.` : '', failedText(r.failed)].filter(Boolean).join(' ');
       await loadPayouts(true);
       if (r.files) loadDocs();
       renderPay(fin.year);
