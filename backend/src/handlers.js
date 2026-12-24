@@ -595,8 +595,15 @@ async function importDownloads({ user, repo, body, env, now = new Date(), fetchI
   if (auto && prev && prev.at && now - new Date(prev.at) < AUTO_HOURS * 3600000 && !prev.left) return { status: 200, jsonBody: { skipped: true } };
   const deadline = Date.now() + budgetMs;   // inclusief het inloggen
   const { agency, session } = await portabaseLogin({ repo, agencyId, env, now, fetchImpl });
-  let items;
-  try { items = portabase.parseDownloads(await session.get('/downloads')); } catch (e) { portabaseFail(e); }
+  let items, morePages;
+  try {
+    const html = await session.get('/downloads');
+    items = portabase.parseDownloads(html);
+    morePages = /[?&;][a-z_]*page=\d+/i.test(html);   // links naar volgende pagina's: dan staat niet alles op deze pagina (alleen melden)
+  } catch (e) { portabaseFail(e); }
+  // Voor de melding: van welk adres, en hoeveel per soort (zo is te zien of elk bureau echt zijn eigen lijst geeft).
+  const kinds = {};
+  for (const it of items) kinds[it.kind] = (kinds[it.kind] || 0) + 1;
   const state = prev || { items: {} };
   // Vroeger werd iets dat geen bestand was voorgoed overgeslagen (docId 'geen'); nu telt dat als mislukt, zodat de knop het opnieuw probeert.
   for (const [key, st] of Object.entries(state.items)) if (st.docId === 'geen' && !st.error) state.items[key] = { ...st, docId: null, error: 'geen bestand', tries: 3 };
@@ -646,7 +653,7 @@ async function importDownloads({ user, repo, body, env, now = new Date(), fetchI
     await save();   // na elk bestand: breekt Azure het verzoek af, dan komt er de volgende keer niets dubbel
   }
   await save();
-  return { status: 200, jsonBody: { found: items.length, added, updated, notFile, left, failed } };
+  return { status: 200, jsonBody: { found: items.length, site: new URL(agency.hoursUrl).hostname, kinds, morePages, added, updated, notFile, left, failed } };
 }
 
 async function sendPortabase(args) {

@@ -3371,7 +3371,9 @@
     ev.target.disabled = true; busy(1);
     try {
       const r = await api('POST', 'portabase/downloads', { agencyId: id });
-      $('dlOk').textContent = `${r.found} documenten gevonden in Portabase: ${r.added} nieuw opgehaald${r.updated ? `, ${r.updated} vervaldatum bijgewerkt` : ''}.${r.left ? ` Nog ${r.left} te gaan: klik nog een keer.` : ''}`;
+      const kindNl = { jaaroverzicht: 'jaaroverzichten', kwalificatie: 'kwalificaties', algemeen: 'algemeen', formulier: 'formulieren' };
+      const perKind = Object.entries(r.kinds || {}).map(([k, n]) => `${n} ${kindNl[k] || k}`).join(', ');
+      $('dlOk').textContent = `${r.found} documenten gevonden op ${r.site}${perKind ? ` (${perKind})` : ''}: ${r.added} nieuw opgehaald${r.updated ? `, ${r.updated} vervaldatum bijgewerkt` : ''}.${r.left ? ` Nog ${r.left} te gaan: klik nog een keer.` : ''}${r.morePages ? ' Portabase heeft meer pagina\'s dan de app leest; laat dit weten.' : ''}`;
       $('dlErr').textContent = failedText(r.failed);
       await loadDocs();
     } catch (e) { if (!e.noAccess) $('dlErr').textContent = e.message; }
