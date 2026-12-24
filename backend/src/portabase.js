@@ -235,7 +235,8 @@ function parseCreateForm(html) {
 
 // Uitbetalingen (/financieel/uitbetalingen, 10 per pagina, met ?page=N): per uitbetaling het betalingsnummer (B26.01354), de omschrijving
 // ("nov 2026/ACHTERNAAM", de maand en de achternaam van de ouders), het bedrag, de status, de vraagouderfactuur met de data, en het nummer
-// van de download (uitbetalingsspecificatie, pdf). Plus het hoogste paginanummer uit de paginering.
+// van de download (uitbetalingsspecificatie, pdf). Plus het hoogste paginanummer uit de paginering, en het aantal regels waarin geen
+// betalingsnummer is herkend (unread).
 const DUTCH_DATE = /(\d{1,2})\s+([a-z]{3})[a-z]*\.?\s+(\d{4})/i;
 const dateOf = (t) => { const m = DUTCH_DATE.exec(String(t || '')); const n = m && MONTHS[m[2].toLowerCase()]; return n ? `${m[3]}-${String(n).padStart(2, '0')}-${m[1].padStart(2, '0')}` : null; };
 const amountOf = (t) => { const m = /(-?)\s*€?\s*(-?)([\d.]+),(\d{2})/.exec(String(t || '')); return m ? Number(`${m[1] || m[2]}${m[3].replace(/\./g, '')}.${m[4]}`) : null; };
@@ -243,11 +244,12 @@ function parsePayouts(html) {
   const s = String(html);
   const body = (/<tbody[\s>][\s\S]*?<\/tbody>/i.exec(s) || [s])[0];
   const payouts = [];
+  let unread = 0;
   for (const row of body.match(/<tr[\s>][\s\S]*?<\/tr>/gi) || []) {
     const cells = row.match(/<td[\s>][\s\S]*?<\/td>/gi) || [];
     if (cells.length < 4) continue;
     const number = (/\b([A-Z]{1,3}\d{2}\.\d{3,7})\b/.exec(textOf(cells[0])) || [])[1];
-    if (!number) continue;
+    if (!number) { unread++; continue; }
     // De omschrijving staat in een eigen kolom (en voor smalle schermen nog eens in de eerste).
     const desc = textOf(cells[1]).replace(/\s+/g, ' ').trim();
     const slash = desc.indexOf('/');
@@ -262,8 +264,8 @@ function parsePayouts(html) {
       invoiceDate: dateOf(line('Fact\\.?\\s*datum')), paidDate: dateOf(line('Betaald')), downloadId: dl ? dl[1] : null,
     });
   }
-  const pages = [...s.matchAll(/[?&]page=(\d+)/g)].map((m) => Number(m[1]));
-  return { payouts, lastPage: Math.max(1, ...pages) };
+  const pages = [...s.matchAll(/[?&;]page=(\d+)/g)].map((m) => Number(m[1]));
+  return { payouts, lastPage: Math.max(1, ...pages), unread };
 }
 
 // Downloads (/downloads): vier lijsten. De soort komt uit het adres van de link: /downloads/jaaroverzicht/<regulier|fiscaal>/<jaar>,

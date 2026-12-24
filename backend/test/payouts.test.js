@@ -52,7 +52,10 @@ test('uitbetalingen lezen: nummer, maand, naam, bedrag, status, factuur en downl
   assert.equal(r.payouts[1].name, 'DE VRIES-KLAAS');
   assert.equal(r.payouts[1].paidDate, null);
   assert.equal(r.payouts[1].downloadId, null);
-  assert.deepEqual(portabase.parsePayouts('<p>geen tabel</p>'), { payouts: [], lastPage: 1 });
+  assert.deepEqual(portabase.parsePayouts('<p>geen tabel</p>'), { payouts: [], lastPage: 1, unread: 0 });
+  // Paginering met &amp; in de link, en een regel zonder herkenbaar betalingsnummer.
+  const odd = portabase.parsePayouts(`${page([row('2027-12', 'feb 2027/APPELBOOM', '1,00', 'Betaald', '2027.1', '4 mrt 2027', '', 1)], 1, 1)}<a href="/financieel/uitbetalingen?perPage=10&amp;page=4">4</a>`);
+  assert.deepEqual([odd.payouts.length, odd.lastPage, odd.unread], [0, 4, 1]);
 });
 
 test('ophalen: alle pagina\'s, pdf\'s bij Documenten, daarna alleen nieuwe; alleen met de module en het recht', async () => {
@@ -67,7 +70,7 @@ test('ophalen: alle pagina\'s, pdf\'s bij Documenten, daarna alleen nieuwe; alle
   let list = Array.from({ length: 25 }, (_, i) => 25 - i).map((n) => ({ n, nr: `B27.${String(n).padStart(5, '0')}`, desc: `jan 2027/FAMILIE${n}`, amount: `${100 + n},00`, dl: 600 + n }));
   const pageOf = (p) => { const per = 10, last = Math.ceil(list.length / per); return page(list.slice((p - 1) * per, p * per).map((x) => row(x.nr, x.desc, x.amount, 'Betaald', `2027.${x.n}`, '4 feb 2027', '5 feb 2027', x.dl)), p, last); };
   const seen = [];
-  let broken = false;
+  let broken = false, notPdf = true;
   const fake = async (url, init = {}) => {
     const u = new URL(url), method = init.method || 'GET';
     seen.push(`${u.pathname}${u.search}`);
@@ -77,7 +80,7 @@ test('ophalen: alle pagina\'s, pdf\'s bij Documenten, daarna alleen nieuwe; alle
     if (u.pathname === '/start') return resp(200, 'Welkom');
     if (u.pathname === '/financieel/uitbetalingen') return resp(200, pageOf(Number(u.searchParams.get('page') || 1)));
     if (u.pathname === '/menu/overzicht/download' && u.searchParams.get('t') === 'payment') {
-      if (u.searchParams.get('id') === '603') return resp(200, '<html>geen pdf</html>', { 'content-type': 'text/html' });
+      if (u.searchParams.get('id') === '603' && notPdf) return resp(200, '<html>geen pdf</html>', { 'content-type': 'text/html' });
       if (broken) return resp(302, '', { location: `${u.origin}/login` });
       return resp(200, `%PDF-1.4 uitbetaling ${u.searchParams.get('id')}`, { 'content-type': 'application/pdf' });
     }
@@ -114,7 +117,17 @@ test('ophalen: alle pagina\'s, pdf\'s bij Documenten, daarna alleen nieuwe; alle
   assert.deepEqual({ added: r.added, updated: r.updated, total: r.total, files: r.files, filesLeft: r.filesLeft }, { added: 1, updated: 0, total: 26, files: 10, filesLeft: 0 });
   assert.deepEqual(seen.filter((x) => x.startsWith('/financieel')), ['/financieel/uitbetalingen?page=1', '/financieel/uitbetalingen?page=2']);
   assert.equal((await repo.listDocuments()).length, 25);   // 26 min de 'pdf' die html was (603)
-  assert.equal((await h.listPayouts({ user, repo })).jsonBody.payouts.find((p) => p.number === 'B27.00003').docId, 'geen');
+  assert.equal((await h.listPayouts({ user, repo })).jsonBody.payouts.find((p) => p.number === 'B27.00003').docId, null);
+  assert.deepEqual(r.failed.map((f) => f.title), ['Uitbetaling B27.00003']);
+
+  // Opgeslagen door een oudere versie: 'geen' en te vroeg 'complete'. Met de knop: alle pagina's opnieuw en de pdf alsnog.
+  const p3 = (await repo.listPayouts()).find((p) => p.number === 'B27.00003');
+  await repo.savePayouts([{ ...p3, docId: 'geen', fileError: undefined, fileTries: undefined }]);
+  await repo.setPayoutSync(agencyId, { complete: true, nextPage: 1, at: '2027-01-01T00:00:00Z', filesLeft: 0 });
+  notPdf = false; seen.length = 0;
+  r = (await imp()).jsonBody;
+  assert.deepEqual([r.added, r.files, r.failed.length], [0, 1, 0]);
+  assert.equal(seen.filter((x) => x.startsWith('/financieel')).length, 3);
 
   // Een verwijderd document komt niet terug; een gewijzigde status wordt bijgewerkt.
   await repo.deleteDocument(d25.id);
@@ -205,16 +218,17 @@ test('downloads ophalen naar Documenten: mappen, vervaldatum, nieuwe versies, ni
   assert.deepEqual([by('Formulier in Word').category, by('Formulier in Word').fileName, by('Formulier in Word').contentType], ['formulier', 'Formulier.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document']);
   assert.equal((await repo.getDocumentFile(by('Privacybeleid').id)).toString(), '%PDF-1.4 /downloads/15');
 
-  // Tweede keer: niets nieuw, niets opnieuw gedownload (ook de html niet, en een verwijderd document komt niet terug).
+  // Tweede keer: niets nieuw, alleen wat geen bestand was opnieuw geprobeerd (automatisch na 3 keer niet meer); een verwijderd document komt niet terug.
   await repo.deleteDocument(by('Privacybeleid').id);
   got.length = 0;
   r = (await imp()).jsonBody;
-  assert.deepEqual([r.added, r.updated, r.notFile, got.length], [0, 0, 0, 0]);
+  assert.deepEqual([r.added, r.updated, r.notFile, got], [0, 0, 1, ['/downloads/jaaroverzicht/regulier/2026']]);
+  got.length = 0;
 
   // Nieuwe versie van de algemene voorwaarden en een verlengd EHBO-certificaat.
   opts = { av: '1 dec 2026', ehbo: '1 okt 2029' };
   r = (await imp()).jsonBody;
-  assert.deepEqual([r.added, r.updated, got], [1, 1, ['/downloads/41']]);
+  assert.deepEqual([r.added, r.updated, got], [1, 1, ['/downloads/41', '/downloads/jaaroverzicht/regulier/2026']]);
   const after = await repo.listDocuments();
   assert.equal(after.filter((d) => d.title === 'Algemene voorwaarden 2026').length, 2);
   assert.equal(after.find((d) => d.title === 'EHBO-certificaat').expires, '2029-10-01');
