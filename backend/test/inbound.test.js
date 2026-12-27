@@ -164,3 +164,47 @@ test('export bevat het bakje; definitief verwijderen ruimt gegevens, bestanden e
   await admin.purgeOrganisation({ user: platform, repo: base, params: { id: 'inbi' }, body: { confirm: 'inbi' } });
   assert.deepEqual([await repo.listInbox(), await repo.getDocumentFile(item.id), await base.getMailAlias('inbi')], [[], null, null]);
 });
+
+test('bakje: bekijken, lezen (één keer), opslaan als kosten met document en koppeling, en weggooien', async () => {
+  const inbox = require('../src/inbox');
+  const repo = await org('inbj'), u = beheerder('inbj'), to = 'inbj@bon.voorbeeld.nl';
+  const TWEE = Buffer.from('%PDF-1.4\n% twee\n');
+  await receive(await mail({ from: 'm@inbj.nl', files: [{ name: 'factuur.pdf', data: PDF }, { name: 'reclame.pdf', data: TWEE }] }), to);
+  const items = (await inbox.listInbox({ user: u, repo })).jsonBody.items, item = items.find((x) => x.fileName === 'factuur.pdf'), weg = items.find((x) => x.fileName === 'reclame.pdf');
+  assert.equal(item.hash, undefined);
+  const params = { id: item.id }, body = { date: '2026-12-20', amount: '23,50', category: 'speelgoed', description: 'Speelgoed & Co' };
+  for (const user of [{ ...u, role: 'gebruiker' }, beheerder('inbj', ['financieel']), beheerder('inbj', ['documenten'])]) {
+    for (const fn of ['listInbox', 'downloadInbox', 'scanInbox', 'bookInbox', 'deleteInbox']) await assert.rejects(inbox[fn]({ user, repo, params, body }), { status: 403 }, fn);
+  }
+  await assert.rejects(inbox.downloadInbox({ user: beheerder('inba'), repo: base.forInstance('inba'), params }), { status: 404 });   // van een andere organisatie
+  const dl = await inbox.downloadInbox({ user: u, repo, params });
+  assert.deepEqual(dl.body, PDF);
+  assert.match(dl.headers['content-disposition'], /^attachment; filename="factuur.pdf"/);
+  // lezen: een pdf met het factuurmodel, en de tweede keer uit de opslag
+  const di = { DOCINTEL_ENDPOINT: 'https://di.example.test', DOCINTEL_KEY: 'k' }, calls = [];
+  const fetchImpl = async (url) => { calls.push(url); return calls.length === 1 ? { status: 202, headers: { get: () => 'https://di.example.test/r' } }
+    : { ok: true, status: 200, json: async () => ({ status: 'succeeded', analyzeResult: { documents: [{ fields: { VendorName: { valueString: 'Speelgoed & Co' }, InvoiceDate: { valueDate: '2026-12-20' }, InvoiceTotal: { valueCurrency: { amount: 23.5, currencyCode: 'EUR' } } } }] } }) }; };
+  for (let i = 0; i < 2; i++) assert.deepEqual((await inbox.scanInbox({ user: u, repo, params, env: di, fetchImpl, pollMs: 1 })).jsonBody, { merchant: 'Speelgoed & Co', date: '2026-12-20', total: 23.5 });
+  assert.equal(calls.length, 2);
+  assert.match(calls[0], /prebuilt-invoice:analyze/);
+  await assert.rejects(inbox.scanInbox({ user: u, repo, params: { id: weg.id }, env: {} }), { status: 501 });
+  // opslaan: ongeldig verandert niets; daarna document (zelfde bestand), kostenpost en koppeling aan de afschrijving
+  await repo.saveBankTxs([{ id: 'abcdef0123456789', accountId: 'rek00001', date: '2026-12-22', amount: -23.5, counterparty: 'Speelgoed', description: '', category: 'overig', include: true }]);
+  await assert.rejects(inbox.bookInbox({ user: u, repo, params, body: { ...body, amount: 0 } }), { status: 400 });
+  assert.deepEqual([(await repo.listDocuments()).length, (await repo.listInbox()).length], [0, 2]);
+  const saved = (await inbox.bookInbox({ user: u, repo, params, body })).jsonBody;
+  assert.deepEqual([saved.amount, saved.documentId, saved.bankTx.id], [23.5, item.id, 'abcdef0123456789']);
+  const [doc] = await repo.listDocuments();
+  assert.deepEqual([doc.title, doc.category, doc.period, doc.fileName], ['2026-12-20 Speelgoed & Co € 23,50', 'bon', '2026-12-20', 'factuur 2026-12-20 Speelgoed & Co 23,50.pdf']);
+  assert.deepEqual(await repo.getDocumentFile(doc.id), PDF);
+  await assert.rejects(inbox.bookInbox({ user: u, repo, params, body }), { status: 404 });
+  // halverwege blijven hangen: opnieuw opslaan maakt geen tweede kostenpost, weggooien laat het bestand van het document staan
+  await repo.saveInboxItem(item);
+  assert.equal((await inbox.bookInbox({ user: u, repo, params, body })).jsonBody.id, saved.id);
+  assert.equal((await repo.listCosts()).length, 1);
+  await repo.saveInboxItem(item);
+  await inbox.deleteInbox({ user: u, repo, params });
+  assert.deepEqual(await repo.getDocumentFile(item.id), PDF);
+  await inbox.deleteInbox({ user: u, repo, params: { id: weg.id } });
+  assert.deepEqual([await repo.listInbox(), await repo.getDocumentFile(weg.id)], [[], null]);
+});

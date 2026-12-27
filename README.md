@@ -55,6 +55,10 @@ De gegevens van een administratie (kinderen, contracten, uren en instellingen) s
 | GET | `/api/inbound-mail` | facturen per mail: eigen adres, leden, extra afzenders, aantal binnengekomen bestanden en geweigerde mail (beheerder, modules *Financieel plus* en *Documenten*); `{address: null}` als het niet is ingesteld |
 | PUT | `/api/settings/mail-senders` | extra adressen die facturen mogen mailen `{senders: [email]}` (hoogstens 20; beheerder) |
 | POST | `/api/inbound/mime` | aflevering door de maildienst (formulier van Mailgun met `body-mime`; geen login, wel een handtekening met `INBOUND_MAIL_KEY`); 404 als het niet is ingesteld |
+| GET | `/api/inbox` | binnengekomen facturen per mail (beheerder, modules *Financieel plus* en *Documenten*) |
+| GET / DELETE | `/api/inbox/{id}/file`, `/api/inbox/{id}` | bestand downloaden / factuur weggooien (beheerder) |
+| POST | `/api/inbox/{id}/scan` | factuur lezen → `{merchant, date, total}`; de uitkomst wordt bewaard (beheerder) |
+| POST | `/api/inbox/{id}/cost` | opslaan als kosten `{date, amount, category, description, privatePaid?}`: maakt het document en de kostenpost en haalt de factuur uit het bakje (beheerder) |
 | POST | `/api/costs/scan` | bon herkennen `{file}` (base64, jpg/png/pdf) → `{merchant, date, total}` met Document Intelligence; 501 als dat niet is ingesteld (beheerder) |
 | GET / POST | `/api/costs/categories` | soorten kosten opvragen (standaard, eigen en andere namen, met `hidden`) of een eigen soort toevoegen `{label}` (beheerder) |
 | PUT / DELETE | `/api/costs/categories/{key}` | andere naam `{label}` (leeg: standaardnaam terug) of verbergen `{hidden}`; verwijderen alleen voor een eigen soort die nergens bij hoort (beheerder) |
@@ -166,7 +170,7 @@ Zo werkt de controle:
 
 Opslag: het adres in tabel `organisations` (PartitionKey `mailaliases`; een oud adres blijft bij de organisatie horen en ontvangt niets meer), de gegevens in de instellingentabel (`inbox:<id>`, `inmail:<hash>` voor al verwerkte mails, `mailSenders`, `mailRejected`) en het bestand in Blob Storage, op dezelfde plek als Documenten. De gegevens zitten dus in de nachtelijke back-up en de export; voor de bestanden geldt hetzelfde als voor Documenten (30 dagen zacht verwijderen). Bij definitief verwijderen van de organisatie gaat alles mee.
 
-Het scherm om binnengekomen facturen te bekijken en als kosten op te slaan volgt nog; tot die tijd toont Instellingen alleen het aantal.
+**Verwerken** (`backend/src/inbox.js`): staat er iets klaar, dan is er een melding bovenaan en bij *Financieel → Kosten* een lijst *Binnengekomen facturen*. Met *Verwerken* opent het kostenformulier. Is bonnen herkennen ingesteld, dan zijn leverancier, datum en bedrag al ingevuld (een pdf met `prebuilt-invoice`, een foto met `prebuilt-receipt`; telt mee in hetzelfde maandtegoed, één keer per factuur). Na opslaan staat de factuur in Documenten (soort *Bon of factuur*) en is de kostenpost, net als bij een bon, gekoppeld aan een passende afschrijving. Dat gebeurt alleen bij precies hetzelfde bedrag en een afschrijving 3 dagen vóór tot 14 dagen na de factuurdatum; betaal je later, koppel de afschrijving dan zelf bij *Bank*, anders telt de uitgave dubbel. *Weggooien* verwijdert de factuur zonder kosten te maken.
 
 ### Eigen domein (gastouderuren.nl)
 **test** hoort bij `test.gastouderuren.nl` en **production** bij `invullen.gastouderuren.nl`; de namen staan in `.github/workflows/deploy.yml` (`domain:`). Het kale domein `gastouderuren.nl` blijft vrij voor een informatiesite. De DNS staat bij de registrar (Versio/PCextreme) en beheer je zelf. Bij elke deploy koppelt de pipeline het domein aan de Static Web App (idempotent) en zet in de samenvatting van de run welke DNS-records nog nodig zijn. Die stap laat de deploy nooit falen; de status verschijnt als waarschuwing.

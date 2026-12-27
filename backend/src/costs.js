@@ -213,4 +213,4 @@ async function deleteCostCategory({ user, repo, params }) {
   return { status: 200, jsonBody: { categories: await categoryList(repo) } };
 }
 
-module.exports = { NOT_COSTS, COST_CATEGORIES: CATEGORIES, categoryKeys, listCostCategories, createCostCategory, updateCostCategory, deleteCostCategory, listCosts, createCost, updateCost, deleteCost, listRecurringCosts, createRecurringCost, updateRecurringCost, deleteRecurringCost };
+module.exports = { parseCost, categoryList, NOT_COSTS, COST_CATEGORIES: CATEGORIES, categoryKeys, listCostCategories, createCostCategory, updateCostCategory, deleteCostCategory, listCosts, createCost, updateCost, deleteCost, listRecurringCosts, createRecurringCost, updateRecurringCost, deleteRecurringCost };

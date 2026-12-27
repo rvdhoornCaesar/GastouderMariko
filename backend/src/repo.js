@@ -554,6 +554,15 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
       const rows = own(await collect(t.listEntities({ queryOptions: { filter: `PartitionKey eq '${scope.id}' and RowKey ge 'inbox:' and RowKey lt 'inbox;'` } })));
       return rows.map((r) => ({ id: r.rowKey.slice(6), ...JSON.parse(r.value) })).sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
     },
+    async getInboxItem(id) {
+      blobName(id);
+      const v = await getSetting(`inbox:${id}`, null);
+      return v && { id, ...v };
+    },
+    async deleteInboxItem(id) {
+      blobName(id);
+      try { await (await table('settings')).deleteEntity(scope.id, `inbox:${id}`); } catch (e) { if (e.statusCode !== 404) throw e; }
+    },
     async saveInboxItem({ id, ...rest }) {
       blobName(id);
       await setSetting(`inbox:${id}`, rest);

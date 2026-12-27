@@ -150,6 +150,9 @@ async function downloadDocument({ user, repo, params }) {
   if (!doc) throw new HttpError(404, 'Document niet gevonden.');
   const buf = await repo.getDocumentFile(doc.id);
   if (!buf) throw new HttpError(404, 'Het bestand van dit document is niet (meer) aanwezig.');
+  return fileResponse(doc, buf);
+}
+function fileResponse(doc, buf) {
   const ascii = doc.fileName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
   return {
     status: 200, body: buf,
@@ -158,4 +161,4 @@ async function downloadDocument({ user, repo, params }) {
   };
 }
 
-module.exports = { TYPES, MAGIC, CATEGORIES, MAX_BYTES, markDocumentsSeen, listDocuments, uploadDocument, updateDocument, deleteDocument, downloadDocument };
+module.exports = { fileResponse, TYPES, MAGIC, CATEGORIES, MAX_BYTES, markDocumentsSeen, listDocuments, uploadDocument, updateDocument, deleteDocument, downloadDocument };
