@@ -22,6 +22,11 @@ on:
         required: false
         type: boolean
         default: false
+      inbound_mail_domain:
+        description: Domein waarop facturen per mail binnenkomen (leeg = uit); werkt pas met het secret INBOUND_MAIL_KEY
+        required: false
+        type: string
+        default: ''
 
 permissions:
   id-token: write
@@ -57,6 +62,8 @@ jobs:
           EMAIL_DOMAIN: ${{ inputs.email_domain }}
           EMAIL_DOMAIN_VERIFIED: ${{ vars.EMAIL_DOMAIN_VERIFIED == 'true' && 'true' || 'false' }}
           ENABLE_RECEIPTS: ${{ (inputs.receipts || vars.ENABLE_RECEIPTS == 'true') && 'true' || 'false' }}
+          INBOUND_MAIL_DOMAIN: ${{ inputs.inbound_mail_domain }}
+          INBOUND_MAIL_KEY: ${{ secrets.INBOUND_MAIL_KEY }}
           RECEIPTS_SKU: ${{ vars.RECEIPTS_SKU == 'S0' && 'S0' || 'F0' }}
         run: |
           if [ -z "$ALLOWED_USERS" ]; then echo "::error::Stel de variabele ALLOWED_USERS in voor environment $ENVIRONMENT."; exit 1; fi
@@ -77,6 +84,7 @@ jobs:
                   -p allowedUsers="$ALLOWED_USERS" totpKey="$TOTP_KEY" environmentName="$ENVIRONMENT" location="$LOCATION" \
                      enableEmail="$ENABLE_EMAIL" emailDomain="$EMAIL_DOMAIN" emailDomainVerified="$EMAIL_DOMAIN_VERIFIED" appUrl="$app_url" \
                      enableReceipts="$ENABLE_RECEIPTS" receiptsSku="$RECEIPTS_SKU" \
+                     inboundMailDomain="$INBOUND_MAIL_DOMAIN" inboundMailKey="$INBOUND_MAIL_KEY" \
                   --query properties.outputs -o json)
           if [ "$ENABLE_EMAIL" = "true" ]; then
             {

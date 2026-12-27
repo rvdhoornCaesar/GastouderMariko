@@ -219,6 +219,31 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
       if (!INSTANCE_ID.test(orgId)) return;
       try { await (await table('organisations')).deleteEntity('plans', orgId); } catch (e) { if (e.statusCode !== 404) throw e; }
     },
+    // Mailadressen voor facturen (zie inbound.js): RowKey = het deel vóór de @, met de organisatie. Een adres dat niet meer actief is blijft
+    // staan, zodat het nooit naar een andere organisatie gaat.
+    async getMailAlias(alias) {
+      if (!keySafe(alias)) return null;
+      try { const r = await (await table('organisations')).getEntity('mailaliases', alias); return { alias: r.rowKey, orgId: r.orgId, active: r.active === true }; } catch (e) { if (e.statusCode === 404) return null; throw e; }
+    },
+    async listMailAliases() {
+      return (await collect((await table('organisations')).listEntities({ queryOptions: { filter: `PartitionKey eq 'mailaliases'` } }))).map((r) => ({ alias: r.rowKey, orgId: r.orgId, active: r.active === true }));
+    },
+    async saveMailAlias({ alias, orgId, active }) {
+      if (!keySafe(alias) || !INSTANCE_ID.test(orgId)) throw new Error('Ongeldig mailadres.');
+      await (await table('organisations')).upsertEntity({ partitionKey: 'mailaliases', rowKey: alias, orgId, active: !!active }, 'Replace');
+    },
+    // Legt een adres vast voor een organisatie; false als het al van een andere is. createEntity, zodat twee tegelijk nooit allebei lukken.
+    async claimMailAlias(alias, orgId) {
+      if (!keySafe(alias) || !INSTANCE_ID.test(orgId)) throw new Error('Ongeldig mailadres.');
+      try { await (await table('organisations')).createEntity({ partitionKey: 'mailaliases', rowKey: alias, orgId, active: true }); return true; } catch (e) { if (e.statusCode !== 409) throw e; }
+      const cur = await this.getMailAlias(alias);
+      if (!cur || cur.orgId !== orgId) return false;
+      if (!cur.active) await this.saveMailAlias({ alias, orgId, active: true });
+      return true;
+    },
+    async deleteMailAliasesOf(orgId) {
+      for (const a of await this.listMailAliases()) if (a.orgId === orgId) await (await table('organisations')).deleteEntity('mailaliases', a.alias);
+    },
     // Gastouderbureaus: één gedeelde lijst voor alle administraties (beheerd door platformbeheerders), in dezelfde tabel als de organisaties maar
     // onder een eigen PartitionKey. Een bureau wordt nooit verwijderd, alleen op niet-actief gezet, zodat contracten ernaar kunnen blijven verwijzen.
     async listAgencies() {
@@ -522,6 +547,28 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
     async deleteDocumentFile(id) {
       await (await container()).getBlockBlobClient(blobName(id)).deleteIfExists();
     },
+    // Binnengekomen facturen per mail (zie inbound.js): gegevens in inbox:<id>, het bestand in Blob Storage onder dezelfde id als een document.
+    // inmail:<hash> onthoudt welke mails al zijn verwerkt. Extra afzenders en geweigerde mails staan elk in één rij.
+    async listInbox() {
+      const t = await table('settings');
+      const rows = own(await collect(t.listEntities({ queryOptions: { filter: `PartitionKey eq '${scope.id}' and RowKey ge 'inbox:' and RowKey lt 'inbox;'` } })));
+      return rows.map((r) => ({ id: r.rowKey.slice(6), ...JSON.parse(r.value) })).sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
+    },
+    async saveInboxItem({ id, ...rest }) {
+      blobName(id);
+      await setSetting(`inbox:${id}`, rest);
+    },
+    hasInboundMail: async (key) => (await getSetting(`inmail:${key}`, null)) !== null,
+    markInboundMail: (key, at) => setSetting(`inmail:${key}`, { at }),
+    async pruneInboundMail(before) {
+      const t = await table('settings');
+      const rows = own(await collect(t.listEntities({ queryOptions: { filter: `PartitionKey eq '${scope.id}' and RowKey ge 'inmail:' and RowKey lt 'inmail;'` } })));
+      for (const r of rows) if (JSON.parse(r.value).at < before) await t.deleteEntity(scope.id, r.rowKey);
+    },
+    getMailSenders: () => getSetting('mailSenders'),
+    setMailSenders: (list) => setSetting('mailSenders', list),
+    getRejectedMail: () => getSetting('mailRejected'),
+    setRejectedMail: (list) => setSetting('mailRejected', list),
     async countEntriesOfContracts(contractIds) {
       const ids = new Set(contractIds);
       return (await listEntries('')).filter((e) => ids.has(e.contractId)).length;

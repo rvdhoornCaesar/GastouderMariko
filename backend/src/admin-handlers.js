@@ -9,6 +9,7 @@ const { presetName } = require('./names');
 const links = require('./links');
 const billing = require('./billing');
 const { makeZip } = require('./zip');
+const { inboundDomain } = require('./inbound');
 
 // Platformbeheer: organisaties aanmaken en beheren. Wie platformbeheerder is ziet hier alleen organisaties (naam, aantallen), nooit de
 // gegevens erin: daarvoor moet je lid zijn. Verwijderen gaat in twee stappen: eerst "verwijderd" (leden raken direct hun toegang kwijt, de
@@ -98,11 +99,11 @@ async function importPlanning({ user, repo, body }) {
   return { status: 200, jsonBody: await runImport({ repo, parsed, apply: body.apply === true, selected: body.years, until: body.until }) };
 }
 
-async function listOrganisations({ user, repo }) {
+async function listOrganisations({ user, repo, env }) {
   requirePlatform(user);
-  const out = [];
-  for (const o of await repo.listOrganisations()) out.push(await view(repo, o));
-  return { status: 200, jsonBody: { organisations: out, retentionDays: RETENTION_DAYS } };
+  const out = [], aliases = new Map((await repo.listMailAliases()).filter((a) => a.active).map((a) => [a.orgId, a.alias]));
+  for (const o of await repo.listOrganisations()) out.push({ ...(await view(repo, o)), mailAlias: aliases.get(o.id) || null });
+  return { status: 200, jsonBody: { organisations: out, retentionDays: RETENTION_DAYS, inboundDomain: inboundDomain(env) || null } };   // inboundDomain: domein voor facturen per mail (zie inbound.js)
 }
 
 async function createOrganisation({ user, repo, body, env, now = new Date(), sendMailImpl }) {
@@ -169,6 +170,7 @@ async function purgeOrganisation({ user, repo, params, body, now = new Date() })
     }
   }
   await repo.deletePlan(o.id);
+  await repo.deleteMailAliasesOf(o.id);
   await repo.deleteOrganisation(o.id);
   return { status: 200, jsonBody: { purged: o.id, ...data, members: members.length, accounts } };
 }
@@ -191,7 +193,7 @@ async function exportZip({ user, repo, now }) {
   const files = [{ name: 'gegevens.json', data: JSON.stringify(data, null, 2) }, { name: 'uren.csv', data: '\uFEFF' + csv + '\r\n' }];
   const used = new Set(), safe = (s) => String(s).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '_').slice(0, 100).trim() || 'document';
   const missing = [];
-  for (const d of data.settings.documents) {
+  for (const d of [...data.settings.documents, ...data.settings.inbox.map((x) => ({ ...x, category: 'binnengekomen', title: x.fileName.replace(/\.[a-z0-9]{1,5}$/i, '') }))]) {
     const buf = await repo.getDocumentFile(d.id);
     if (!buf) { missing.push(d.fileName); continue; }
     const ext = (/\.[a-z0-9]{1,5}$/i.exec(d.fileName) || [''])[0].toLowerCase();
@@ -221,7 +223,7 @@ async function exportJson({ user, repo, now }) {
   const payload = {
     format: 'gastouderuren-export-1', exportedAt: now.toISOString(), organisation: { id: user.instanceId, name: org ? org.name : user.instanceId },
     children: await repo.listChildren(), entries: await repo.listAllEntries(),
-    settings: { rates: await repo.getRates(), opening: await repo.getOpening(), startDate: await repo.getStartDate(), vacations: await repo.getVacations(), sickDays: await repo.getSickDays(), agencyIds: await repo.getAgencyIds(), agencyLinks: await repo.getAgencyLinks(), monthStatus: await repo.listMonthStatuses(), zeroRegs: await repo.listZeroRegs(), documents: await repo.listDocuments(), costs: await repo.listCosts(), recurringCosts: await repo.listRecurringCosts(), costCategories: await repo.getCostCategories(), bankAccounts: await repo.listBankAccounts(), bankTransactions: await repo.listBankTx(), payouts: await repo.listPayouts(), holidays: await repo.getHolidays(), careTypes: await repo.getCareTypes(), agencyRates: await repo.getAgencyRates(), agencies: await mine(repo), hoursLogins: hoursLogins.publicView(await repo.getHoursLogins()), ownChildren: await repo.getOwnChildren() },
+    settings: { rates: await repo.getRates(), opening: await repo.getOpening(), startDate: await repo.getStartDate(), vacations: await repo.getVacations(), sickDays: await repo.getSickDays(), agencyIds: await repo.getAgencyIds(), agencyLinks: await repo.getAgencyLinks(), monthStatus: await repo.listMonthStatuses(), zeroRegs: await repo.listZeroRegs(), documents: await repo.listDocuments(), inbox: await repo.listInbox(), mailSenders: await repo.getMailSenders(), mailRejected: await repo.getRejectedMail(), costs: await repo.listCosts(), recurringCosts: await repo.listRecurringCosts(), costCategories: await repo.getCostCategories(), bankAccounts: await repo.listBankAccounts(), bankTransactions: await repo.listBankTx(), payouts: await repo.listPayouts(), holidays: await repo.getHolidays(), careTypes: await repo.getCareTypes(), agencyRates: await repo.getAgencyRates(), agencies: await mine(repo), hoursLogins: hoursLogins.publicView(await repo.getHoursLogins()), ownChildren: await repo.getOwnChildren() },
     members,
   };
   return { status: 200, jsonBody: payload, headers: { 'content-disposition': `attachment; filename="export-${user.instanceId}-${now.toISOString().slice(0, 10)}.json"` } };

@@ -2,7 +2,7 @@ const { app } = require('@azure/functions');
 const { authorizeMicrosoft, authorizeSession } = require('../auth');
 const { HttpError } = require('../errors');
 const { createRepo } = require('../repo');
-const handlers = { ...require('../handlers'), ...require('../admin-handlers'), ...require('../documents'), ...require('../costs'), ...require('../bank'), ...require('../receipts') };
+const handlers = { ...require('../handlers'), ...require('../admin-handlers'), ...require('../documents'), ...require('../costs'), ...require('../bank'), ...require('../receipts'), ...require('../inbound') };
 const { ensureSeeded } = require('../organisations');
 
 let repo;
@@ -82,6 +82,8 @@ route('markDocumentsSeen', ['POST'], 'documents/seen', handlers.markDocumentsSee
 route('updateDocument', ['PUT'], 'documents/{id}', handlers.updateDocument);
 route('deleteDocument', ['DELETE'], 'documents/{id}', handlers.deleteDocument);
 route('downloadDocument', ['GET'], 'documents/{id}/file', handlers.downloadDocument);
+route('getInboundMail', ['GET'], 'inbound-mail', handlers.getInboundMail);
+route('putMailSenders', ['PUT'], 'settings/mail-senders', handlers.putMailSenders);
 route('scanReceipt', ['POST'], 'costs/scan', handlers.scanReceipt);
 route('listCostCategories', ['GET'], 'costs/categories', handlers.listCostCategories);
 route('createCostCategory', ['POST'], 'costs/categories', handlers.createCostCategory);
@@ -149,6 +151,7 @@ route('addOrganisationManager', ['POST'], 'organisations/{id}/managers', handler
 route('deleteOrganisation', ['POST'], 'organisations/{id}/delete', handlers.deleteOrganisation);
 route('restoreOrganisation', ['POST'], 'organisations/{id}/restore', handlers.restoreOrganisation);
 route('purgeOrganisation', ['POST'], 'organisations/{id}/purge', handlers.purgeOrganisation);
+route('putMailAddress', ['PUT'], 'organisations/{id}/mail-address', handlers.putMailAddress);
 route('getPlan', ['GET'], 'organisations/{id}/plan', handlers.getPlan);
 route('putPlan', ['PUT'], 'organisations/{id}/plan', handlers.putPlan);
 route('getPricing', ['GET'], 'billing/pricing', handlers.getPricing);
@@ -156,3 +159,24 @@ route('putPricing', ['PUT'], 'billing/pricing', handlers.putPricing);
 route('billingOverview', ['GET'], 'billing', handlers.billingOverview);
 route('exportData', ['GET'], 'export', handlers.exportData);
 route('deleteOwnOrganisation', ['POST'], 'organisation/delete', handlers.deleteOwnOrganisation);
+
+// Facturen per mail: de maildienst levert hier de ruwe mail af (formulier, geen JSON en geen login; zie inbound.js). Het pad moet op 'mime'
+// eindigen, anders stuurt Mailgun een ontlede mail. In de log staat alleen de uitkomst, nooit een adres of onderwerp.
+app.http('receiveMail', {
+  methods: ['POST'], route: 'inbound/mime', authLevel: 'anonymous',
+  handler: async (request, context) => {
+    try {
+      if (!handlers.inboundAvailable(process.env)) throw new HttpError(404, 'Niet gevonden.');
+      if (Number(request.headers.get('content-length') || 0) > handlers.MAX_MAIL) throw new HttpError(413, 'De mail is te groot.');
+      let form;
+      try { form = await request.formData(); } catch { throw new HttpError(400, 'Ongeldig verzoek.'); }
+      const { results, ...response } = await handlers.receiveMail({ repo: getRepo(), env: process.env, form });
+      context.log(`Inkomende mail: ${results.join(', ') || 'onbekend adres'}`);
+      return response;
+    } catch (e) {
+      if (e instanceof HttpError) { context.warn(`${e.status} inkomende mail: ${e.message}`); return { status: e.status, jsonBody: { error: e.message } }; }
+      context.error(e);
+      return { status: 500, jsonBody: { error: 'Er ging iets mis.' } };
+    }
+  },
+});

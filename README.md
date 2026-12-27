@@ -39,6 +39,7 @@ De gegevens van een administratie (kinderen, contracten, uren en instellingen) s
 | PUT | `/api/month-status` | status van de uren van een kind in een maand (`{ childId, month: 'JJJJ-MM', status: 'geen' \| 'ingediend' \| 'betaald' }`; iedereen die uren invult); `GET settings` bevat `monthStatus` (`"<kind>\|<maand>"` → `{ status, by, at }`) |
 | PUT | `/api/zero-registration` | 0-registratie van een kind in een maand aan of uit (`{ childId, month: 'JJJJ-MM', zero: true \| false }`; iedereen die uren invult). Aanzetten alleen met een lopend contract in die maand en zonder geschreven uren; `GET settings` bevat `zeroRegs` (`"<kind>\|<maand>"` → `{ by, byName, at }`) |
 | GET/PUT | `/api/billing/pricing` | standaardprijzen (alleen platformbeheer): `{ basis, modules: { documenten, financieel } }`, elke prijs `{ model: 'vast' \| 'kind', amount, max }` (max alleen bij per kind, `null` = geen maximum); het antwoord bevat ook de lijst `modules` |
+| PUT | `/api/organisations/{id}/mail-address` | adres voor facturen per mail `{alias}` (deel vóór de @; leeg = uit; alleen platformbeheer) |
 | GET/PUT | `/api/organisations/{id}/plan` | modules en prijsafspraak van een organisatie (alleen platformbeheer): `{ modules: { <key>: { on, trialUntil } }, pricing: { basis, modules, discountPct, freeUntil, note } }` (maanden als `JJJJ-MM`, `basis`/een module `null` = standaardprijs) |
 | GET | `/api/billing?month=JJJJ-MM` | maandbedragen van alle actieve organisaties (alleen platformbeheer): aantal actieve kinderen (geen namen), regels, korting en totaal. Er wordt niets gefactureerd |
 | GET | `/api/export` (`?format=zip`) | export van de eigen organisatie (beheerder): JSON, of zip met gegevens.json, uren.csv en de documenten |
@@ -51,6 +52,9 @@ De gegevens van een administratie (kinderen, contracten, uren en instellingen) s
 | GET | `/api/costs?year=JJJJ` | kosten (module Financieel plus, beheerder), zonder jaar alles |
 | POST | `/api/costs` | kostenpost toevoegen `{date, amount, category, description, documentId?, privatePaid?}` (beheerder); `privatePaid`: privé betaald (voorgeschoten), wordt niet aan een bankregel gekoppeld |
 | PUT / DELETE | `/api/costs/{id}` | kostenpost wijzigen of verwijderen (beheerder) |
+| GET | `/api/inbound-mail` | facturen per mail: eigen adres, leden, extra afzenders, aantal binnengekomen bestanden en geweigerde mail (beheerder, modules *Financieel plus* en *Documenten*); `{address: null}` als het niet is ingesteld |
+| PUT | `/api/settings/mail-senders` | extra adressen die facturen mogen mailen `{senders: [email]}` (hoogstens 20; beheerder) |
+| POST | `/api/inbound/mime` | aflevering door de maildienst (formulier van Mailgun met `body-mime`; geen login, wel een handtekening met `INBOUND_MAIL_KEY`); 404 als het niet is ingesteld |
 | POST | `/api/costs/scan` | bon herkennen `{file}` (base64, jpg/png/pdf) → `{merchant, date, total}` met Document Intelligence; 501 als dat niet is ingesteld (beheerder) |
 | GET / POST | `/api/costs/categories` | soorten kosten opvragen (standaard, eigen en andere namen, met `hidden`) of een eigen soort toevoegen `{label}` (beheerder) |
 | PUT / DELETE | `/api/costs/categories/{key}` | andere naam `{label}` (leeg: standaardnaam terug) of verbergen `{hidden}`; verwijderen alleen voor een eigen soort die nergens bij hoort (beheerder) |
@@ -144,6 +148,25 @@ De Bicep maakt een *Document Intelligence*-resource (Azure AI, kind `FormRecogni
 3. **Prijs:** standaard **F0** (gratis, 500 pagina's per maand, alleen de eerste 2 pagina's van een pdf). Er mag maar **één gratis** Document Intelligence per abonnement zijn; wil je het ook op test, zet daar dan `RECEIPTS_SKU` = `S0` (betalen per pagina, ongeveer € 0,01 per bon) of laat test uit.
 
 Zonder `ENABLE_RECEIPTS` blijft alles zoals het was: je kunt bonnen toevoegen, maar ze worden niet gelezen. De bon wordt voor het lezen naar de resource in de eigen Azure-omgeving (West-Europa) gestuurd en daar niet bewaard.
+
+### Facturen per mail ontvangen (Mailgun)
+Een gastouder stuurt een factuur door naar haar eigen adres, bijvoorbeeld `gastouder@bon.gastouderuren.nl`; de bijlagen komen in het bakje met binnengekomen facturen (`backend/src/inbound.js`). Azure Communication Services kan geen mail ontvangen, daarom neemt **Mailgun** de mail aan (los account) en levert hem af bij `POST /api/inbound/mime`. Het subdomein `bon` staat los van `gastouderuren.nl` zelf, zodat gewone mailboxen zoals `info@` bij de registrar kunnen blijven. Eenmalig, voor production:
+1. **Mailgun:** maak een account, voeg het domein `bon.gastouderuren.nl` toe en kies de regio **EU** (dat kan later niet meer worden gewijzigd).
+2. **DNS bij de registrar:** zet de records die Mailgun toont, allemaal op `bon` (in elk geval de twee MX-records). Aan de records van `gastouderuren.nl` zelf verandert niets.
+3. **Route in Mailgun** (*Receiving* → *Create route*): expressie `match_recipient(".*@bon.gastouderuren.nl")`, actie *Forward* naar `https://invullen.gastouderuren.nl/api/inbound/mime`. Het adres moet op `mime` eindigen: dan stuurt Mailgun de ruwe mail, die nodig is om de afzender te controleren.
+4. **Sleutel:** zet de *HTTP webhook signing key* van Mailgun als **secret** `INBOUND_MAIL_KEY` in GitHub → *Settings → Environments → production* en deploy opnieuw. Zonder dit secret staat het ontvangen uit. Het domein staat in `.github/workflows/deploy.yml` (`inbound_mail_domain:`); test heeft er geen.
+5. **Adres per organisatie:** *Admin → Organisaties → Factuuradres*. De modules *Financieel plus* en *Documenten* moeten aanstaan.
+
+Zo werkt de controle:
+- **Verzoek:** alleen met een geldige handtekening van Mailgun, niet ouder dan een dag.
+- **Afzender:** alleen leden van de organisatie en de extra adressen bij *Instellingen → Facturen per mail*. Ook moet de mail een geldige DKIM-handtekening hebben van het domein van de afzender, over de hele mail; anders kan iedereen een afzender namaken. Een eigen domein waarvoor DKIM niet is ingesteld (soms bij Microsoft 365) wordt dus geweigerd.
+- **Bijlagen:** pdf, jpg en png, herkend op inhoud; hoogstens 10 per mail en 10 MB per stuk (de hele mail hoogstens ongeveer 25 MB). Kleine plaatjes in de tekst (logo's) worden overgeslagen. Dezelfde mail, of een bestand dat al klaarstaat, komt er niet nog eens bij.
+- **Geweigerd:** staat 30 dagen bij *Instellingen → Facturen per mail* met de reden (de laatste 20). De afzender krijgt geen bericht.
+- **Bewaard** worden alleen de bijlage, de afzender, het onderwerp en de datum, niet de tekst van de mail. Er wordt nooit iets automatisch geboekt.
+
+Opslag: het adres in tabel `organisations` (PartitionKey `mailaliases`; een oud adres blijft bij de organisatie horen en ontvangt niets meer), de gegevens in de instellingentabel (`inbox:<id>`, `inmail:<hash>` voor al verwerkte mails, `mailSenders`, `mailRejected`) en het bestand in Blob Storage, op dezelfde plek als Documenten. De gegevens zitten dus in de nachtelijke back-up en de export; voor de bestanden geldt hetzelfde als voor Documenten (30 dagen zacht verwijderen). Bij definitief verwijderen van de organisatie gaat alles mee.
+
+Het scherm om binnengekomen facturen te bekijken en als kosten op te slaan volgt nog; tot die tijd toont Instellingen alleen het aantal.
 
 ### Eigen domein (gastouderuren.nl)
 **test** hoort bij `test.gastouderuren.nl` en **production** bij `invullen.gastouderuren.nl`; de namen staan in `.github/workflows/deploy.yml` (`domain:`). Het kale domein `gastouderuren.nl` blijft vrij voor een informatiesite. De DNS staat bij de registrar (Versio/PCextreme) en beheer je zelf. Bij elke deploy koppelt de pipeline het domein aan de Static Web App (idempotent) en zet in de samenvatting van de run welke DNS-records nog nodig zijn. Die stap laat de deploy nooit falen; de status verschijnt als waarschuwing.

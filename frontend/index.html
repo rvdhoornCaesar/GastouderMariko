@@ -666,6 +666,19 @@
       <div id="hoursLoginList"></div>
       <div class="err" id="hoursLoginErr"></div>
     </div>
+    <div class="card" id="inmailCard" hidden>
+      <h2>Facturen per mail</h2>
+      <p class="hint">Stuur een mail met een factuur of bon als bijlage (pdf, jpg of png) door naar <strong id="inmailAddress" style="overflow-wrap:anywhere"></strong>. De app bewaart alleen de bijlagen, met de afzender, het onderwerp en de datum; er wordt nooit iets automatisch geboekt.</p>
+      <p class="hint" id="inmailWaiting"></p>
+      <p class="hint">Alleen mail van deze adressen wordt aangenomen: <span id="inmailMembers" style="overflow-wrap:anywhere"></span>. Stuur je facturen door vanaf een ander adres, voeg dat dan hier toe.</p>
+      <div id="inmailSenders"></div>
+      <form class="grid2" id="inmailForm" style="margin-top:10px">
+        <div class="wide"><label for="inmailNew">Extra e-mailadres</label><input type="email" id="inmailNew" maxlength="200" required autocomplete="off"></div>
+        <div class="wide"><button class="btn secondary">Toevoegen</button></div>
+      </form>
+      <div class="err" id="inmailErr"></div>
+      <details id="inmailRejectedBox" hidden style="margin-top:10px"><summary>Geweigerde mail (laatste 30 dagen)</summary><div id="inmailRejected"></div></details>
+    </div>
     <div class="card" id="careCard" hidden>
       <h2>Soort opvang</h2>
       <p class="hint">Welke soorten opvang doe je? Alleen soorten die minstens één van je gastouderbureaus aanbiedt zijn te kiezen. Per soort stel je een eigen algemeen tarief in (hieronder), en per contract kies je de soort. Een kind heeft per periode één soort: gaat het van gastouder naar bso, dan komt er een tweede contract.</p>
@@ -1252,6 +1265,7 @@
     ['uren', 'overzicht', 'kalender', 'financieel', 'past', 'documenten', 'kinderen', 'instellingen', 'account', 'admin'].forEach((t) => $('tab-' + t).hidden = t !== b.dataset.tab);
     render();
     if (b.dataset.tab === 'documenten') loadDocs();
+    if (b.dataset.tab === 'instellingen') loadInmail();
   }));
 
   // --- uren tab ---
@@ -2881,6 +2895,28 @@
       </form>`;
     }).join('');
   }
+  // Facturen per mail (zie backend/src/inbound.js): het eigen adres, wie ernaar mag mailen en wat er is geweigerd. Alleen als platformbeheer
+  // een adres heeft ingesteld en beide modules aanstaan.
+  const INMAIL_REASON = { afzender: 'de afzender staat niet in de lijst', echtheid: 'niet vast te stellen dat de mail echt van deze afzender komt', bijlage: 'geen pdf, jpg of png als bijlage (hoogstens 10 MB)', vol: 'er staan al te veel facturen klaar' };
+  let inmail = null;
+  async function loadInmail() {
+    inmail = null;
+    if (can('settings:write') && hasModule('financieel') && hasModule('documenten')) inmail = await api('GET', 'inbound-mail').catch(() => null);
+    renderInmail();
+  }
+  function renderInmail() {
+    $('inmailCard').hidden = !(inmail && inmail.address);
+    if ($('inmailCard').hidden) return;
+    $('inmailAddress').textContent = inmail.address;
+    $('inmailWaiting').textContent = inmail.waiting ? `Binnengekomen: ${inmail.waiting} ${inmail.waiting === 1 ? 'bestand' : 'bestanden'}.` : 'Er is nog niets binnengekomen.';
+    $('inmailMembers').textContent = inmail.members.join(', ');
+    $('inmailSenders').innerHTML = inmail.senders.map((s) => `<div class="entry"><div class="who" style="min-width:0;overflow-wrap:anywhere">${esc(s)}</div><button class="link" type="button" data-inmailrm="${esc(s)}" title="Verwijderen" aria-label="${esc(s)} verwijderen">✕</button></div>`).join('');
+    $('inmailRejectedBox').hidden = !inmail.rejected.length;
+    $('inmailRejected').innerHTML = inmail.rejected.map((r) => `<div class="entry"><div style="min-width:0;overflow-wrap:anywhere"><div class="who">${esc(r.subject || '(geen onderwerp)')}</div><div class="meta">${nlDate(r.at.slice(0, 10))} · ${esc(r.from || 'onbekende afzender')} · ${esc(INMAIL_REASON[r.reason] || r.reason)}</div></div></div>`).join('');
+  }
+  const saveSenders = (senders) => saveSetting($('inmailErr'), 'mail-senders', { senders }, (r) => { inmail.senders = r.senders; renderInmail(); });
+  $('inmailForm').addEventListener('submit', async (ev) => { ev.preventDefault(); if (await saveSenders([...inmail.senders, $('inmailNew').value.trim()])) $('inmailNew').value = ''; });
+  $('inmailSenders').addEventListener('click', (ev) => { const s = ev.target.dataset.inmailrm; if (s) saveSenders(inmail.senders.filter((x) => x !== s)); });
   const saveHoursLogin = (body) => saveSetting($('hoursLoginErr'), 'hours-login', body, (r) => { state.settings.hoursLogins = r.hoursLogins; });
   $('hoursLoginList').addEventListener('submit', (ev) => {
     ev.preventDefault();
@@ -4078,23 +4114,24 @@
   });
 
   // --- Platformbeheer: organisaties (tabblad Admin) ---
-  let orgs = [], retentionDays = 30;
+  let orgs = [], retentionDays = 30, inboundDomain = null;
   async function loadOrgs() {
     if (!can('orgs:manage')) return;
     const r = await guard(() => api('GET', 'organisations'));
-    if (r) { orgs = r.organisations; retentionDays = r.retentionDays; renderOrgs(); }
+    if (r) { orgs = r.organisations; retentionDays = r.retentionDays; inboundDomain = r.inboundDomain; renderOrgs(); }
   }
   function renderOrgs() {
     $('orgList').innerHTML = orgs.length ? orgs.map((o) => {
       const deleted = o.status === 'deleted', ready = deleted && o.purgeAfter && new Date() >= new Date(o.purgeAfter);
       return `<div class="entry" style="flex-wrap:wrap"><div style="min-width:0;overflow-wrap:anywhere;flex:1 1 100%"><div class="who">${esc(o.name)}${deleted ? '<span class="tag">verwijderd</span>' : ''}</div>
-        <div class="meta">id <code>${esc(o.id)}</code> · ${o.members} ${o.members === 1 ? 'lid' : 'leden'}, ${o.managers} ${o.managers === 1 ? 'beheerder' : 'beheerders'}${deleted ? ` · ${o.deletedBy === 'beheerder' ? 'verwijderd door de eigen beheerder' : 'verwijderd door platformbeheer'} · definitief verwijderen kan vanaf ${nlDate(o.purgeAfter.slice(0, 10))}` : ''}</div></div>
+        <div class="meta">id <code>${esc(o.id)}</code> · ${o.members} ${o.members === 1 ? 'lid' : 'leden'}, ${o.managers} ${o.managers === 1 ? 'beheerder' : 'beheerders'}${deleted ? ` · ${o.deletedBy === 'beheerder' ? 'verwijderd door de eigen beheerder' : 'verwijderd door platformbeheer'} · definitief verwijderen kan vanaf ${nlDate(o.purgeAfter.slice(0, 10))}` : ''}${inboundDomain && o.mailAlias ? ` · facturen per mail: ${esc(o.mailAlias)}@${esc(inboundDomain)}` : ''}</div></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
           ${deleted ? `<button class="btn secondary small" data-orgrestore="${esc(o.id)}">Terugzetten</button>
             <button class="btn secondary small" data-orgpurge="${esc(o.id)}" ${ready ? '' : 'disabled title="Pas na de bewaartermijn"'}>Definitief verwijderen</button>`
             : `<button class="btn secondary small" data-orgrename="${esc(o.id)}">Naam wijzigen</button>
             <button class="btn secondary small" data-orgplan="${esc(o.id)}">Modules en prijs</button>
             <button class="btn secondary small" data-orgmgr="${esc(o.id)}">Beheerder toevoegen</button>
+            ${inboundDomain ? `<button class="btn secondary small" data-orgmail="${esc(o.id)}">Factuuradres</button>` : ''}
             <button class="link" data-orgdelete="${esc(o.id)}" title="Verwijderen">✕</button>`}
         </div></div>`;
     }).join('') : '<div class="empty">Nog geen organisaties.</div>';
@@ -4127,6 +4164,10 @@
     if (d.orgrename) {
       const name = prompt('Nieuwe naam van de organisatie:', o(d.orgrename).name);
       if (name && await guard(() => api('PUT', `organisations/${d.orgrename}`, { name }).then(() => true))) await loadOrgs();
+    } else if (d.orgmail) {
+      const org = o(d.orgmail), suggestion = org.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 40);
+      const alias = prompt(`Adres voor facturen per mail van "${org.name}": het deel vóór @${inboundDomain}.\n\nLaat het leeg om het uit te zetten. Een oud adres ontvangt niets meer. Werkt alleen als de modules Financieel plus en Documenten aanstaan.`, org.mailAlias || suggestion);
+      if (alias !== null && await guard(() => api('PUT', `organisations/${d.orgmail}/mail-address`, { alias }).then(() => true))) { await loadOrgs(); await loadInmail(); }
     } else if (d.orgmgr) {
       const email = prompt('E-mailadres van de nieuwe beheerder:');
       if (!email) return;
