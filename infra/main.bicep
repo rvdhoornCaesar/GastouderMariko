@@ -30,6 +30,13 @@ param enableReceipts bool = false
 @allowed(['F0', 'S0'])
 param receiptsSku string = 'F0'
 
+@description('Domein waarop facturen per mail binnenkomen (bijvoorbeeld bon.gastouderuren.nl; leeg = uit). De mail loopt via Mailgun, zie README.')
+param inboundMailDomain string = ''
+
+@description('HTTP webhook signing key van Mailgun (GitHub-secret INBOUND_MAIL_KEY); leeg = facturen per mail ontvangen staat uit.')
+@secure()
+param inboundMailKey string = ''
+
 @description('Komma-gescheiden e-mailadressen (Microsoft-account) die de app mogen gebruiken.')
 param allowedUsers string
 
@@ -159,6 +166,8 @@ resource appSettings 'Microsoft.Web/staticSites/config@2023-12-01' = {
     ACS_CONNECTION: enableEmail ? communication!.listKeys().primaryConnectionString : ''
     MAIL_FROM: mailFrom
     APP_URL: empty(appUrl) ? 'https://${swa.properties.defaultHostname}' : appUrl
+    INBOUND_MAIL_DOMAIN: inboundMailDomain
+    INBOUND_MAIL_KEY: inboundMailKey
     DOCINTEL_ENDPOINT: enableReceipts ? docIntel!.properties.endpoint : ''
     DOCINTEL_KEY: enableReceipts ? docIntel!.listKeys().key1 : ''
   }

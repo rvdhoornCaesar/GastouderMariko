@@ -47,5 +47,6 @@ jobs:
       environment: production
       domain: invullen.gastouderuren.nl
       email_domain: gastouderuren.nl
+      inbound_mail_domain: bon.gastouderuren.nl   # facturen per mail; staat uit tot het secret INBOUND_MAIL_KEY er is
       receipts: true   # bonnetjes herkennen (Document Intelligence F0); test niet: er mag maar één gratis per abonnement zijn
     secrets: inherit
