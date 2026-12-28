@@ -58,7 +58,7 @@ async function bookInbox({ user, repo, params, body, now = new Date() }) {
   await repo.saveDocument({ id: item.id, title: `${cost.date} ${cost.description}`.slice(0, 119 - amount.length) + ` ${amount}`, category: 'bon', childId: null, agencyId: null, expires: null, period: cost.date,
     note: `Kosten: ${label}. Per mail ontvangen op ${item.at.slice(0, 10)}: ${item.subject || '(geen onderwerp)'}`.slice(0, 500),
     fileName: `factuur ${cost.date} ${plain} ${amount.slice(2)}.${ext}`, contentType: item.contentType, size: item.size, by: user.email, at: now.toISOString() });
-  const r = await costs.createCost({ user, repo, body: { ...body, documentId: item.id }, now });
+  const r = await costs.createCost({ user, repo, body: { ...body, documentId: item.id }, now, viaMail: true });
   await repo.deleteInboxItem(item.id);
   return r;
 }

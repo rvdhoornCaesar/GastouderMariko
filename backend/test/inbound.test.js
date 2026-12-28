@@ -208,3 +208,28 @@ test('bakje: bekijken, lezen (één keer), opslaan als kosten met document en ko
   await inbox.deleteInbox({ user: u, repo, params: { id: weg.id } });
   assert.deepEqual([await repo.listInbox(), await repo.getDocumentFile(weg.id)], [[], null]);
 });
+
+test('gemailde factuur: koppelt tot 45 dagen na de factuurdatum, een gewone bon tot 14; elke maand de juiste betaling', async () => {
+  const inbox = require('../src/inbox'), bank = require('../src/bank'), costs = require('../src/costs');
+  const repo = await org('inbk'), u = beheerder('inbk'), to = 'inbk@bon.voorbeeld.nl';
+  const invoice = async (date, amount) => {
+    await receive(await mail({ from: 'm@inbk.nl', files: [{ name: 'f.pdf', data: Buffer.from(`%PDF-1.4 ${date} ${amount}`) }] }), to);
+    const [item] = await repo.listInbox();
+    return (await inbox.bookInbox({ user: u, repo, params: { id: item.id }, body: { date, amount, category: 'overig', description: 'Abonnement' } })).jsonBody;
+  };
+  const tx = (id, date, amount) => ({ id, accountId: 'rek00001', date, amount, counterparty: 'X', description: '', category: 'overig', include: true });
+  // al geïmporteerd: 45 dagen later wel, 46 dagen niet, en een gewone bon niet na 45 dagen (ook niet als het verzoek erom vraagt)
+  await repo.saveBankTxs([tx('aaaaaaaaaaaaaaa1', '2026-02-15', -10), tx('aaaaaaaaaaaaaaa2', '2026-02-16', -11), tx('aaaaaaaaaaaaaaa3', '2026-02-15', -12)]);
+  assert.equal((await invoice('2026-01-01', 10)).bankTx.id, 'aaaaaaaaaaaaaaa1');
+  assert.equal((await invoice('2026-01-01', 11)).bankTx, undefined);
+  const bon = (await costs.createCost({ user: u, repo, body: { date: '2026-01-01', amount: 12, category: 'overig', description: 'Bon', viaMail: true } })).jsonBody;
+  assert.deepEqual([bon.bankTx, bon.viaMail], [undefined, undefined]);
+  // later geïmporteerd, nieuwste regel eerst: elke betaling bij de factuur van zijn eigen maand
+  const nov = await invoice('2026-11-01', 20), dec = await invoice('2026-12-01', 20), laat = await invoice('2026-11-02', 30);
+  const acc = (await bank.createBankAccount({ user: u, repo, body: { name: 'Zakelijk', kind: 'zakelijk' } })).jsonBody;
+  const ntry = (date, amount) => `<Ntry><Amt Ccy="EUR">${amount}</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts><BookgDt><Dt>${date}</Dt></BookgDt><NtryDtls><TxDtls><RltdPties><Cdtr><Nm>X</Nm></Cdtr></RltdPties></TxDtls></NtryDtls></Ntry>`;
+  const content = `<?xml version="1.0"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt>${ntry('2026-12-10', '20.00')}${ntry('2026-12-05', '30.00')}${ntry('2026-11-12', '20.00')}</Stmt></BkToCstmrStmt></Document>`;
+  assert.equal((await bank.importBank({ user: u, repo, body: { accountId: acc.id, content } })).jsonBody.matched, 3);
+  const by = (date) => repo.listBankTx().then((l) => l.find((t) => t.date === date).costId);
+  assert.deepEqual([await by('2026-11-12'), await by('2026-12-10'), await by('2026-12-05')], [nov.id, dec.id, laat.id]);
+});
