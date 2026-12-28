@@ -584,10 +584,14 @@ function createRepo(connectionString, instanceId = 'main', tables = {}) {
     },
     // Zet uren op een ander contract (target: Map van oud naar nieuw contract). Alleen het contract verandert (Merge); een intussen verwijderde registratie blijft weg.
     async moveEntries(target) {
+      return this.moveEntriesById(new Map((await listEntries('')).filter((e) => target.has(e.contractId)).map((e) => [e.id, target.get(e.contractId)])));
+    },
+    // Hetzelfde per registratie (moves: Map van registratie naar nieuw contract).
+    async moveEntriesById(moves) {
       const t = await table('entries');
-      const list = (await listEntries('')).filter((e) => target.has(e.contractId));
-      const move = async (e) => {
-        try { await t.updateEntity({ partitionKey: scope.id, rowKey: e.id, contractId: target.get(e.contractId) }, 'Merge'); return 1; } catch (err) { if (err.statusCode === 404) return 0; throw err; }
+      const list = [...moves];
+      const move = async ([id, contractId]) => {
+        try { await t.updateEntity({ partitionKey: scope.id, rowKey: id, contractId }, 'Merge'); return 1; } catch (err) { if (err.statusCode === 404) return 0; throw err; }
       };
       let moved = 0;
       for (let i = 0; i < list.length; i += 20) moved += (await Promise.all(list.slice(i, i + 20).map(move))).reduce((s, n) => s + n, 0);
