@@ -56,17 +56,23 @@ async function listCosts({ user, repo, query }) {
   return { status: 200, jsonBody: { costs: list, categories: CATEGORIES } };
 }
 
+// Hoe goed een afschrijving op datum bij een kostenpost past (lager is beter; null = past niet): van 3 dagen vóór tot 14 dagen na de bon, en
+// tot 45 dagen na een factuur die per mail is ontvangen (viaMail), omdat die vaak later wordt betaald. Bij gelijke afstand gaat een
+// afschrijving ná de bon voor. Ook gebruikt bij het importeren van een afschrift (bank.js).
+function dateScore(cost, txDate) {
+  const d = Math.round((Date.parse(txDate) - Date.parse(cost.date)) / 86400000);
+  return d < -3 || d > (cost.viaMail ? 45 : 14) ? null : Math.abs(d) + (d < 0 ? 0.5 : 0);
+}
+
 // Een bon van iets dat al als afschrijving is geïmporteerd: koppel de nieuwe kostenpost meteen aan die bankregel (zelfde regel als bij de
-// import, zie importBank: precies hetzelfde bedrag, de afschrijving 3 dagen vóór tot 14 dagen na de bon, de dichtstbijzijnde; bij gelijke
-// afstand een afschrijving ná de bon). Zo telt de uitgave niet dubbel. Niet als de kostenpost al voor een bepaalde regel is (bon achteraf).
+// import, zie importBank: precies hetzelfde bedrag en de datum volgens dateScore, de dichtstbijzijnde). Zo telt de uitgave niet dubbel. Niet als de kostenpost al voor een bepaalde regel is (bon achteraf).
 async function linkToBank(repo, cost) {
   const txs = await repo.listBankTx();
   let best = null;
   for (const t of txs) {
     if (t.costId || t.amount >= 0 || NOT_COSTS.includes(t.category) || Math.abs(cost.amount + t.amount) > 0.005) continue;
-    const d = Math.round((Date.parse(t.date) - Date.parse(cost.date)) / 86400000);
-    if (d < -3 || d > 14) continue;
-    const score = Math.abs(d) + (d < 0 ? 0.5 : 0);
+    const score = dateScore(cost, t.date);
+    if (score === null) continue;
     if (!best || score < best.score) best = { t, score };
   }
   if (!best) return null;
@@ -75,9 +81,10 @@ async function linkToBank(repo, cost) {
   return next;
 }
 
-async function createCost({ user, repo, body, now = new Date() }) {
+// viaMail komt alleen van inbox.js, nooit uit een verzoek.
+async function createCost({ user, repo, body, now = new Date(), viaMail = false }) {
   guard(user, true);
-  const cost = { id: crypto.randomBytes(8).toString('hex'), ...(await parseCost(body, repo)), by: user.email, at: now.toISOString() };
+  const cost = { id: crypto.randomBytes(8).toString('hex'), ...(await parseCost(body, repo)), ...(viaMail ? { viaMail: true } : {}), by: user.email, at: now.toISOString() };
   await repo.saveCost(cost);
   const tx = (body && body.linkBank === false) || cost.privatePaid ? null : await linkToBank(repo, cost);
   return { status: 201, jsonBody: { ...cost, ...(tx ? { bankTx: { id: tx.id, date: tx.date, counterparty: tx.counterparty || '', amount: tx.amount } } : {}) } };
@@ -213,4 +220,4 @@ async function deleteCostCategory({ user, repo, params }) {
   return { status: 200, jsonBody: { categories: await categoryList(repo) } };
 }
 
-module.exports = { NOT_COSTS, COST_CATEGORIES: CATEGORIES, categoryKeys, listCostCategories, createCostCategory, updateCostCategory, deleteCostCategory, listCosts, createCost, updateCost, deleteCost, listRecurringCosts, createRecurringCost, updateRecurringCost, deleteRecurringCost };
+module.exports = { dateScore, parseCost, categoryList, NOT_COSTS, COST_CATEGORIES: CATEGORIES, categoryKeys, listCostCategories, createCostCategory, updateCostCategory, deleteCostCategory, listCosts, createCost, updateCost, deleteCost, listRecurringCosts, createRecurringCost, updateRecurringCost, deleteRecurringCost };

@@ -2,7 +2,7 @@ const crypto = require('node:crypto');
 const { HttpError } = require('./errors');
 const perm = require('./permissions');
 const { parseStatement } = require('./bankparse');
-const { categoryKeys, NOT_COSTS } = require('./costs');
+const { categoryKeys, dateScore, NOT_COSTS } = require('./costs');
 
 // IBAN-controle (ISO 13616, mod 97): de eerste vier tekens naar achteren, letters worden getallen (A = 10 ... Z = 35), en de rest na delen
 // door 97 moet 1 zijn. Dit is de opvolger van de elfproef voor de oude Nederlandse rekeningnummers.
@@ -120,21 +120,10 @@ async function importBank({ user, repo, body, now = new Date() }) {
     return (words.length ? null : plain[plain.length - 1]) || list[list.length - 1];
   };
   // Bonnen die al zijn ingevoerd (een handmatige kostenpost, vaak met een foto van de bon): een nieuwe afschrijving met precies hetzelfde
-  // bedrag, 3 dagen vóór tot 14 dagen na de datum van de bon, wordt er vanzelf aan gekoppeld (de dichtstbijzijnde datum gaat voor).
+  // bedrag en een passende datum (dateScore in costs.js) wordt er vanzelf aan gekoppeld. De best passende paren van het hele afschrift gaan
+  // voor, zodat bij een maandelijks gelijk bedrag een latere betaling niet de factuur van een eerdere maand krijgt.
   const taken = new Set(all.map((t) => t.costId).filter(Boolean));
   const openCosts = (await repo.listCosts()).filter((c) => !taken.has(c.id) && !c.privatePaid);   // voorgeschoten kosten horen niet bij een eigen afschrijving
-  const dayDiff = (a, b2) => Math.round((Date.parse(a) - Date.parse(b2)) / 86400000);
-  const matchCost = (tx) => {
-    let best = null;
-    for (const c of openCosts) {
-      if (taken.has(c.id) || Math.abs(c.amount + tx.amount) > 0.005) continue;
-      const d = dayDiff(tx.date, c.date);
-      if (d < -3 || d > 14) continue;
-      const score = Math.abs(d) + (d < 0 ? 0.5 : 0);   // bij gelijke afstand gaat een bon van vóór de afschrijving voor
-      if (!best || score < best.score) best = { c, score };
-    }
-    return best && best.c;
-  };
   let matched = 0;
   const seen = new Map(), add = [];
   for (const r of rows) {
@@ -149,10 +138,14 @@ async function importBank({ user, repo, body, now = new Date() }) {
       const l = list && bestMatch(list, descWords(tx.description));
       if (l) { tx.include = !!l.include; if (l.category) tx.category = l.category; if (l.noBon) tx.noBon = true; }
       if (tx.counterIban && ownIbans.has(String(tx.counterIban).toUpperCase().replace(/\s+/g, ''))) tx.include = false;
-      const c = !NOT_COSTS.includes(tx.category) && matchCost(tx);
-      if (c) { tx.costId = c.id; tx.category = c.category; tx.include = true; taken.add(c.id); matched += 1; }
     }
     add.push(tx);
+  }
+  const pairs = add.filter((tx) => tx.amount < 0 && !NOT_COSTS.includes(tx.category)).flatMap((tx) => openCosts.filter((c) => Math.abs(c.amount + tx.amount) <= 0.005)
+    .map((c) => ({ tx, c, score: dateScore(c, tx.date) }))).filter((p) => p.score !== null).sort((x, y) => x.score - y.score);
+  for (const { tx, c } of pairs) {
+    if (tx.costId || taken.has(c.id)) continue;
+    tx.costId = c.id; tx.category = c.category; tx.include = true; taken.add(c.id); matched += 1;
   }
   await repo.saveBankTxs(add);
   const dates = rows.map((r) => r.date).sort();

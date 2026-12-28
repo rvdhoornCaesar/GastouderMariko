@@ -362,6 +362,7 @@
 <main id="app" hidden>
   <div class="warn noprint" id="reminderBanner" hidden style="margin:10px 0"></div>
   <div class="notice noprint" id="newDocsBanner" hidden role="status"></div>
+  <div class="notice noprint" id="inboxBanner" hidden role="status"></div>
   <div class="warn noprint" id="onboardBanner" hidden style="margin:10px 0"><strong>Eerste stap:</strong> kies bij Instellingen je gastouderbureau(s). <button class="btn small" id="onboardGo" type="button" style="margin-left:8px">Naar Instellingen</button></div>
   <!-- UREN -->
   <section id="tab-uren">
@@ -498,6 +499,12 @@
       <div class="scrollx" id="yearTable"></div>
       <div id="yearCats"></div>
       <p class="hint" style="margin: 10px 0 0">Opbrengst = het bedrag uit <em>Opbrengst</em> (geschreven, gepland en vast). Maanden na deze maand zijn <em>verwacht</em> (schuin): de geplande opbrengst en de terugkerende kosten. Dit overzicht helpt bij de aangifte inkomstenbelasting, maar is geen belastingadvies: controleer de bedragen met de jaaropgave van het gastouderbureau en vraag bij twijfel een adviseur.</p>
+    </div>
+    <div class="card noprint" id="inboxCard" data-part="kosten" hidden>
+      <h2>Binnengekomen facturen</h2>
+      <p class="hint">Per mail ontvangen. Klik op <em>Verwerken</em> om een factuur als kosten op te slaan; hij komt dan ook in Documenten.</p>
+      <div id="inboxList"></div>
+      <div class="err" id="inboxErr"></div>
     </div>
     <form class="card noprint" id="costForm" data-part="kosten" hidden>
       <h2 id="costFormTitle">Kosten toevoegen</h2>
@@ -2908,7 +2915,7 @@
     $('inmailCard').hidden = !(inmail && inmail.address);
     if ($('inmailCard').hidden) return;
     $('inmailAddress').textContent = inmail.address;
-    $('inmailWaiting').textContent = inmail.waiting ? `Binnengekomen: ${inmail.waiting} ${inmail.waiting === 1 ? 'bestand' : 'bestanden'}.` : 'Er is nog niets binnengekomen.';
+    $('inmailWaiting').textContent = inmail.waiting ? `Binnengekomen en nog te verwerken: ${inmail.waiting} ${inmail.waiting === 1 ? 'factuur' : 'facturen'} (zie Financieel → Kosten).` : 'Er staat niets klaar om te verwerken.';
     $('inmailMembers').textContent = inmail.members.join(', ');
     $('inmailSenders').innerHTML = inmail.senders.map((s) => `<div class="entry"><div class="who" style="min-width:0;overflow-wrap:anywhere">${esc(s)}</div><button class="link" type="button" data-inmailrm="${esc(s)}" title="Verwijderen" aria-label="${esc(s)} verwijderen">✕</button></div>`).join('');
     $('inmailRejectedBox').hidden = !inmail.rejected.length;
@@ -3441,10 +3448,10 @@
     $('docSave').disabled = false;
   });
   // Downloaden: als bestand opslaan (de server stuurt het altijd als bijlage).
-  async function downloadDoc(doc) {
+  async function downloadDoc(doc, path = 'documents') {
     busy(1);
     try {
-      const r = await fetch(`${apiBase()}documents/${doc.id}/file`, { headers: reqHeaders() });
+      const r = await fetch(`${apiBase()}${path}/${doc.id}/file`, { headers: reqHeaders() });
       if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `Downloaden mislukt (${r.status}).`); }
       const url = URL.createObjectURL(await r.blob());
       const a = document.createElement('a'); a.href = url; a.download = doc.fileName; document.body.appendChild(a); a.click(); a.remove();
@@ -3537,6 +3544,7 @@
   async function renderYear(year, revenue, nowM, seq) {
     const on = finPlus();
     $('finParts').hidden = !on; setFinPart(on ? finPart : null);
+    loadInbox();
     ['yearCard', 'costCard', 'catCard', 'btxCard', 'bankCard', 'payCard'].forEach((id) => { $(id).hidden = !on; });
     $('costForm').hidden = !on || !can('costs:write');
     if (!on) return;
@@ -3957,7 +3965,7 @@
       const cur = $('costCat').value, doc = $('costDoc').value;
       const cat = cur && (costs.edit || !(costs.cats || []).some((c) => c.key === cur && c.hidden)) ? cur : ((costs.cats || []).find((c) => !c.hidden) || {}).key;   // net verborgen: niet meer voorstellen
       $('costCat').innerHTML = catOptions(cat);
-      $('costDocBox').hidden = !hasModule('documenten') || !!$('costRepeat').value; $('costFileBox').hidden = !bonOk() || !!$('costRepeat').value;
+      $('costDocBox').hidden = !hasModule('documenten') || !!$('costRepeat').value || !!costs.forInbox; $('costFileBox').hidden = !bonOk() || !!$('costRepeat').value || !!costs.forInbox;
       $('costDoc').innerHTML = `<option value="">(geen)</option>${[...docs].sort((a, b) => (a.category === 'bon' ? 0 : 1) - (b.category === 'bon' ? 0 : 1) || a.title.localeCompare(b.title, 'nl')).map((d) => `<option value="${esc(d.id)}">${esc(d.title)}</option>`).join('')}`;
       $('costDoc').value = docOf(doc) ? doc : '';
       if (!$('costDate').value) $('costDate').value = String(year) === iso(new Date()).slice(0, 4) ? iso(new Date()) : `${year}-01-01`;
@@ -3975,7 +3983,7 @@
   const syncRepeat = () => {
     const r = !!$('costRepeat').value;
     $('costPrivPaidBox').hidden = r || !!costs.forTx; $('costEndBox').hidden = !r; $('costPctBox').hidden = !r; $('costPrivBox').hidden = !r; $('costDateLabel').textContent = r ? 'Eerste keer' : 'Datum';
-    $('costDocBox').hidden = !hasModule('documenten') || r; $('costFileBox').hidden = !bonOk() || r;
+    $('costDocBox').hidden = !hasModule('documenten') || r || !!costs.forInbox; $('costFileBox').hidden = !bonOk() || r || !!costs.forInbox;
   };
   // Foto maken: opent op de telefoon direct de camera; de foto gaat in het gewone bestandsveld (en wordt dan ook gelezen).
   $('costCamBtn').onclick = () => $('costCam').click();
@@ -4029,6 +4037,57 @@
     costs.backTo = 'bank'; setFinPart('kosten');   // het formulier staat bij Kosten; na opslaan of annuleren terug naar Bank
     $('costForm').scrollIntoView({ block: 'nearest' });
   }
+  // --- Binnengekomen facturen per mail (zie backend/src/inbox.js): melding bovenaan, lijst boven het formulier bij Kosten ---
+  let inbox = [];
+  async function loadInbox() {
+    if (!me || !me.organisation || !hasModule('financieel') || !can('costs:write') || !bonOk()) return;
+    const r = await api('GET', 'inbox').catch(() => null);   // stil: het bakje is geen reden om de rest te blokkeren
+    if (r) { inbox = r.items; renderInbox(); }
+  }
+  function renderInbox() {
+    $('inboxBanner').hidden = $('inboxCard').hidden = !inbox.length;
+    $('inboxBanner').innerHTML = `<span aria-hidden="true">🧾</span><div class="grow"><strong>${inbox.length === 1 ? '1 binnengekomen factuur' : `${inbox.length} binnengekomen facturen`}</strong> om te verwerken. <button class="link" type="button" data-inboxgo="1">Bekijken</button></div>`;
+    $('inboxList').innerHTML = inbox.map((x) => `<div class="entry" style="flex-wrap:wrap"><div style="min-width:0;overflow-wrap:anywhere;flex:1 1 220px"><div class="who">${esc(x.fileName)}${costs.forInbox === x.id ? ' <span class="tag">bezig</span>' : ''}</div>
+      <div class="meta">${nlDate(x.at.slice(0, 10))} · ${esc(x.subject || '(geen onderwerp)')} · van ${esc(x.from)} · ${kb(x.size)}</div></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><button class="btn small" type="button" data-inboxbook="${esc(x.id)}">Verwerken</button><button class="btn secondary small" type="button" data-inboxdl="${esc(x.id)}">Openen</button><button class="link" type="button" data-inboxdel="${esc(x.id)}" title="Weggooien" aria-label="${esc(x.fileName)} weggooien">✕</button></div></div>`).join('');
+  }
+  $('inboxBanner').addEventListener('click', (ev) => {
+    if (!ev.target.dataset.inboxgo) return;
+    setFinPart('kosten'); document.querySelector('nav button[data-tab=financieel]').click();
+    $('inboxCard').scrollIntoView({ block: 'start' });
+  });
+  $('inboxList').addEventListener('click', async (ev) => {
+    const d = ev.target.dataset, x = inbox.find((i) => i.id === (d.inboxbook || d.inboxdl || d.inboxdel));
+    if (!x) return;
+    $('inboxErr').textContent = '';
+    if (d.inboxdl) downloadDoc(x, 'inbox');
+    else if (d.inboxbook) bookFromInbox(x);
+    else if (confirm(`"${x.fileName}" weggooien? Er worden geen kosten van gemaakt.`)) {
+      try { await api('DELETE', `inbox/${x.id}`); inbox = inbox.filter((i) => i.id !== x.id); if (costs.forInbox === x.id) resetCostForm(); renderInbox(); } catch (e) { if (!e.noAccess) $('inboxErr').textContent = e.message; }
+    }
+  });
+  // Het gewone kostenformulier, vooraf ingevuld met wat er op de factuur is gelezen.
+  async function bookFromInbox(x) {
+    resetCostForm(); costs.forInbox = x.id; costs.backTo = null;
+    $('costRepeat').value = ''; $('costRepeat').disabled = true; syncRepeat();
+    $('costFormTitle').textContent = 'Factuur verwerken'; $('costSave').textContent = 'Opslaan als kosten'; $('costCancel').hidden = false;
+    $('costForTx').hidden = false; $('costForTx').textContent = `Factuur: ${x.fileName}`;
+    $('costDate').value = x.at.slice(0, 10); $('costOk').textContent = ''; $('costErr').textContent = '';
+    renderInbox(); $('costForm').scrollIntoView({ block: 'nearest' });
+    if (!costs.scan) return;
+    $('costForTx').textContent = `Factuur: ${x.fileName}. Gegevens lezen…`;
+    let msg;
+    try {
+      const r = await api('POST', `inbox/${x.id}/scan`);
+      if (costs.forInbox !== x.id) return;
+      if (r.total !== null && !$('costAmount').value.trim()) $('costAmount').value = r.total.toFixed(2).replace('.', ',');
+      if (r.date) $('costDate').value = r.date;
+      if (r.merchant && !$('costDesc').value.trim()) $('costDesc').value = r.merchant;
+      const got = [r.merchant && 'leverancier', r.date && 'datum', r.total !== null && 'bedrag'].filter(Boolean);
+      msg = got.length ? `Herkend: ${got.join(', ')}. Controleer de gegevens voor je opslaat.` : 'Er kon niets worden herkend; vul de gegevens zelf in.';
+    } catch (e) { if (e.noAccess || costs.forInbox !== x.id) return; msg = e.message; }
+    $('costForTx').textContent = `Factuur: ${x.fileName}. ${msg}`;
+  }
   $('costRepeat').addEventListener('change', syncRepeat);
   const costBack = () => {
     const b = costs.backTo; costs.backTo = null;
@@ -4037,10 +4096,10 @@
     setFinPart(b); $('btxCard').scrollIntoView({ block: 'start' });
   };
   function resetCostForm() {
-    costs.edit = null; costs.forTx = null; $('costForTx').hidden = true; $('costScan').textContent = ''; $('costRepeat').disabled = false; $('costRepeat').options[0].disabled = false; $('costForm').reset(); syncRepeat();
+    costs.edit = null; costs.forTx = null; costs.forInbox = null; $('costForTx').hidden = true; $('costScan').textContent = ''; $('costRepeat').disabled = false; $('costRepeat').options[0].disabled = false; $('costForm').reset(); syncRepeat();
     $('costFormTitle').textContent = 'Kosten toevoegen'; $('costSave').textContent = 'Toevoegen'; $('costCancel').hidden = true;
   }
-  $('costCancel').onclick = () => { resetCostForm(); $('costErr').textContent = ''; costBack(); renderFin(); };
+  $('costCancel').onclick = () => { resetCostForm(); renderInbox(); $('costErr').textContent = ''; costBack(); renderFin(); };
   $('costForm').addEventListener('submit', async (ev) => {
     ev.preventDefault(); $('costOk').textContent = ''; $('costErr').textContent = '';
     const body = { date: $('costDate').value, amount: $('costAmount').value.trim(), category: $('costCat').value, description: $('costDesc').value, documentId: $('costDoc').value || null, privatePaid: !costs.forTx && $('costPrivPaid').checked };
@@ -4051,7 +4110,7 @@
         const rb = { start: body.date, interval: repeat, end: $('costEnd').value || null, amount: body.amount, category: body.category, description: body.description, pct: $('costPct').value.trim() || 100, private: $('costPrivate').checked };
         if (costs.edit) await api('PUT', `costs/recurring/${costs.edit}`, rb); else await api('POST', 'costs/recurring', rb);
       } else {
-        const f = $('costFile').files[0];
+        const f = costs.forInbox ? null : $('costFile').files[0];
         if (f) {   // eerst de bon naar Documenten (soort Bon of factuur), dan de kostenpost met die bon
           if (f.size > 10 * 1024 * 1024) throw new Error('De bon is te groot (hoogstens 10 MB).');
           // Herkenbaar en terug te vinden bij de bankregel: datum van de aankoop, omschrijving (bij een bon achteraf de tegenpartij) en bedrag,
@@ -4063,7 +4122,8 @@
           const doc = await api('POST', 'documents', { category: 'bon', title, period: body.date, note: `Kosten: ${COST_CAT[body.category] || body.category}${costs.forTx ? ', bij een bankregel' : ''}`, fileName, file: await fileToBase64(f) });
           docs = [...docs, doc]; body.documentId = doc.id;
         }
-        const saved = costs.edit ? await api('PUT', `costs/${costs.edit}`, body) : await api('POST', 'costs', { ...body, linkBank: !costs.forTx });   // nieuw: de server koppelt aan een passende afschrijving
+        const saved = costs.forInbox ? await api('POST', `inbox/${costs.forInbox}/cost`, body) : costs.edit ? await api('PUT', `costs/${costs.edit}`, body) : await api('POST', 'costs', { ...body, linkBank: !costs.forTx });   // nieuw: de server koppelt aan een passende afschrijving
+        if (costs.forInbox) { inbox = inbox.filter((x) => x.id !== costs.forInbox); docs = []; renderInbox(); }   // docs leeg: opnieuw ophalen, met de factuur erbij
         costs.linked = saved && saved.bankTx;
         if (costs.forTx && saved && saved.id) await api('PUT', `bank/transactions/${costs.forTx}`, { costId: saved.id });
       }
@@ -4078,6 +4138,7 @@
   });
   $('costList').addEventListener('click', async (ev) => {
     const d = ev.target.dataset;
+    if ((d.costedit || d.rcostedit) && costs.forInbox) resetCostForm();   // was een binnengekomen factuur aan het verwerken: die blijft in het bakje
     if (d.costedit || d.rcostedit) costs.backTo = null;   // zelf gekozen bij Kosten: daar blijven
     if (d.costbon) { const doc = docs.find((x) => x.id === d.costbon); if (doc) downloadDoc(doc); return; }
     const r = costs.recurring.find((x) => x.id === (d.rcostedit || d.rcostdel));
@@ -4504,6 +4565,7 @@
     render();
     renderOpening();
     loadAccounts();
+    loadInbox();
     autoCheckPortabase();
   }
 
