@@ -66,7 +66,25 @@ async function updateChild({ user, repo, params, body }) {
   if (removed.length) await repo.deleteEntriesOfContracts(removed);
 
   await repo.saveChild(child);
-  return { status: 200, jsonBody: child };
+  const moves = child.contracts.length > 1 ? strayEntries(child.contracts, await repo.listAllEntries()) : new Map();
+  if (moves.size) await repo.moveEntriesById(moves);
+  return { status: 200, jsonBody: { ...child, ...(moves.size ? { movedEntries: Object.fromEntries(moves) } : {}) } };
+}
+
+// Uren die door een gewijzigde periode of een nieuw contract buiten hun eigen contract vallen, horen bij het contract van dit kind dat die dag wel loopt
+// (anders rekenen ze met het verkeerde tarief). Alleen als dat er precies één is; anders blijven ze staan, met de waarschuwing 'buiten contract'.
+// Geeft een Map van registratie naar nieuw contract.
+function strayEntries(contracts, entries) {
+  const byId = new Map(contracts.map((k) => [k.id, k]));
+  const covers = (k, date) => k.start && k.end && k.start <= date && date <= k.end;
+  const moves = new Map();
+  for (const e of entries) {
+    const own = byId.get(e.contractId);
+    if (!own || !own.start || !own.end || covers(own, e.date)) continue;
+    const fit = contracts.filter((k) => covers(k, e.date));
+    if (fit.length === 1) moves.set(e.id, fit[0].id);
+  }
+  return moves;
 }
 
 // Contracten van een kind samenvoegen: alles wat samen kan, in één keer. Contracten horen bij elkaar als alleen de datums verschillen en de periodes op

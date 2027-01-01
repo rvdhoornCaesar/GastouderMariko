@@ -1156,6 +1156,27 @@
   // Melding als een datum buiten de periode van het contract valt (invullen blijft mogelijk).
   const contractWarning = (k, date) => (k.start && k.end && (date < k.start || date > k.end)
     ? `Let op: ${nlDate(date)} valt buiten het contract (${nlDate(k.start)} t/m ${nlDate(k.end)}).` : '');
+  // Valt een registratie buiten haar contract, dan het contract van hetzelfde kind dat die dag wel loopt; alleen als dat er precies één is (zie ook strayEntries in de backend).
+  function rightContract(e) {
+    const x = findContract(e.contractId);
+    if (!x || !contractWarning(x.contract, e.date)) return null;
+    const fit = x.child.contracts.filter((k) => k.start && k.end && k.start <= e.date && e.date <= k.end);
+    return fit.length === 1 ? fit[0] : null;
+  }
+  // Zet registraties op het contract dat die dag loopt (tijden en opmerking blijven gelijk).
+  async function moveToRightContract(list) {
+    let n = 0;
+    for (const e of list) {
+      const k = rightContract(e);
+      if (!k) continue;
+      const saved = await guard(() => api('PUT', 'entries/' + e.id, { date: e.date, contractId: k.id, start: e.start, end: e.end, note: e.note || '' }));
+      if (!saved) break;
+      state.entries = state.entries.filter((x) => x.id !== e.id).concat(saved);
+      n++;
+    }
+    render();
+    if (n && n === list.length) toast(`${n} registratie${n === 1 ? '' : 's'} verplaatst naar het juiste contract.`);
+  }
   // Begindatum van de gastouder (Instellingen): alles ervoor wordt genegeerd en is niet te bereiken.
   const gStart = () => state.settings.startDate || '';
   const beforeStart = (date) => !!gStart() && date < gStart();
@@ -1423,7 +1444,7 @@
   function entryRow(e, withDate) {
     const x = findContract(e.contractId), multi = x && x.child.contracts.length > 1;
     const name = x ? x.child.name + (multi ? ` · ${contractPeriod(x.contract)}` : '') : '(verwijderd contract)';
-    const flags = (x && contractWarning(x.contract, e.date) ? '<span class="flag">⚠ buiten contract</span>' : '') + (vacationOf(e.date) ? `<span class="flag">⚠ ${vacationOf(e.date).sick ? 'gastouder ziek' : vacationOf(e.date).holiday ? 'feestdag' : 'vakantie gastouder'}</span>` : '');
+    const flags = (x && contractWarning(x.contract, e.date) ? `<span class="flag">⚠ buiten contract</span>${rightContract(e) && can('entries:write') ? `<button class="btn secondary small noprint" type="button" data-move="${e.id}" title="Naar het contract ${esc(contractPeriod(rightContract(e)))}">Verplaatsen naar juiste contract</button>` : ''}` : '') + (vacationOf(e.date) ? `<span class="flag">⚠ ${vacationOf(e.date).sick ? 'gastouder ziek' : vacationOf(e.date).holiday ? 'feestdag' : 'vakantie gastouder'}</span>` : '');
     return `<div class="entry c"><div class="main"><span class="who">${withDate ? esc(nlDate(e.date)) + ' · ' : ''}${esc(name)}</span><span class="meta">${e.start}–${e.end}</span>${e.note ? `<span class="meta note" title="${esc(e.note)}">${esc(e.note)}</span>` : ''}${flags}</div>
       <div class="act"><span class="hours">${fmt(entryMin(e))}</span><button class="link neutral noprint" data-edit="${e.id}" title="Bewerken" aria-label="Bewerken">✎</button><button class="link noprint" data-del="${e.id}" title="Verwijderen" aria-label="Verwijderen">✕</button></div></div>`;
   }
@@ -1462,6 +1483,10 @@
         if (editingId === d.del) editingId = null;
         render();
       }
+    }
+    if (d.move || d.moveall) {
+      ev.target.disabled = true;
+      await moveToRightContract(d.move ? state.entries.filter((e) => e.id === d.move) : monthEntries().filter(rightContract));
     }
     if (d.edit) {
       const e = state.entries.find((x) => x.id === d.edit);
@@ -1666,6 +1691,7 @@
       if (rate === null) missing.add(x, m + '-01', hours * 60, true); else p.rates.add(rate);
     });
     const outsideContract = list.filter((e) => { const x = findContract(e.contractId); return x && contractWarning(x.contract, e.date); }).length;
+    const movable = list.filter(rightContract).length;
     const capDays = [...new Set(list.map((e) => e.date))].filter((d) => capacityIssues(d).length);
     let totMin = 0, totEur = 0;
     const rows = Object.values(per).sort((a, b) => (a.x ? a.x.child.name : '').localeCompare(b.x ? b.x.child.name : '', 'nl') || ((a.x && a.x.contract.start) || '').localeCompare((b.x && b.x.contract.start) || '')).map((p, i, arr) => {
@@ -1688,7 +1714,7 @@
       ? `<table><tr><th>Kind – contract</th><th class="num">Uren</th><th class="num">Tarief</th><th class="num">Bedrag</th></tr>${rows.join('')}
          <tr><th>Totaal</th><th class="num${allPaidMonth ? ' paid' : ''}">${fmt(totMin)}</th><th></th><th class="num${allPaidMonth ? ' paid' : ''}">${euro(totEur)}</th></tr></table>
          ${missing.html() ? `<div class="warn">${missing.html()}</div>` : ''}
-         ${outsideContract ? `<div class="warn">${outsideContract} registratie${outsideContract === 1 ? '' : 's'} ${outsideContract === 1 ? 'valt' : 'vallen'} buiten de contractperiode.</div>` : ''}
+         ${outsideContract ? `<div class="warn">${outsideContract} registratie${outsideContract === 1 ? '' : 's'} ${outsideContract === 1 ? 'valt' : 'vallen'} buiten de contractperiode.${movable ? ` Voor ${movable === outsideContract ? (movable === 1 ? 'deze dag' : 'deze dagen') : `${movable} daarvan`} loopt er een ander contract van het kind; de uren rekenen nog met het tarief van het oude contract.${can('entries:write') ? ` <button class="btn secondary small noprint" type="button" data-moveall="1">Verplaatsen naar juiste contract (${movable})</button>` : ''}` : ''}</div>` : ''}
          ${capDays.length ? `<div class="warn">Op ${capDays.length} dag${capDays.length === 1 ? '' : 'en'} zijn er te veel kinderen tegelijk (${capDays.map(nlDate).join(', ')}). Zie de dag in het tabblad Uren invullen.</div>` : ''}`
       : '<div class="empty">Geen uren in deze maand.</div>';
     // Kinderen met een lopend contract in deze maand maar zonder uren: hier de 0-registratie aan- of uitzetten (zie zeroOf).
@@ -2664,13 +2690,17 @@
     err.textContent = '';
     const body = { firstName: draft.firstName, lastName: draft.lastName, birthDate: draft.birthDate, photo: draft.photo ?? null, parents: draft.parents, contracts: draft.contracts, holidays: draft.holidays };
     try {
-      const saved = draftIsNew ? await api('POST', 'children', body) : await api('PUT', 'children/' + draft.id, body);
+      const { movedEntries, ...saved } = draftIsNew ? await api('POST', 'children', body) : await api('PUT', 'children/' + draft.id, body);
+      // Uren die buiten hun contract vielen staan nu bij het contract dat die dag loopt.
+      const moved = movedEntries || {}, movedCount = Object.keys(moved).length;
+      state.entries.forEach((e) => { if (moved[e.id]) e.contractId = moved[e.id]; });
       state.children = state.children.filter((c) => c.id !== saved.id).concat(saved).sort((a, b) => a.name.localeCompare(b.name, 'nl'));
       // Uren van verwijderde contracten zijn op de server ook weg.
       const ids = new Set(contracts().map((x) => x.contract.id));
       state.entries = state.entries.filter((e) => ids.has(e.contractId));
       closeChild();
       render();
+      if (movedCount) toast(`Opgeslagen. ${movedCount} registratie${movedCount === 1 ? '' : 's'} buiten de contractperiode ${movedCount === 1 ? 'staat' : 'staan'} nu bij het contract dat op die dag loopt.`);
     } catch (e) {
       if (!e.noAccess) { err.textContent = e.message; err.scrollIntoView({ block: 'center' }); }
     }
