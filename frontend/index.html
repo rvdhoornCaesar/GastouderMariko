@@ -27,6 +27,9 @@
   * { box-sizing: border-box; }
   body { margin: 0; font: 16px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--ink); }
   header { padding: 14px 16px 0; max-width: 760px; margin: 0 auto; }
+  header h1 { flex-wrap: wrap; row-gap: 6px; }   /* op een smal scherm gaan naam, thema, organisatie en uitloggen naar de volgende regel */
+  header h1 > * { max-width: 100%; }
+  header #orgSwitch { max-width: 220px; }
   h1 { font-size: 1.3rem; margin: 0 0 10px; display: flex; align-items: baseline; gap: 10px; }
   h1 .logo { width: 30px; height: 30px; align-self: center; flex: none; border-radius: 7px; }
   /* Laden: het oude scherm blijft zichtbaar maar gedimd, met een draaiend rondje (pas na een korte vertraging, anders knippert het bij snelle verzoeken) */
